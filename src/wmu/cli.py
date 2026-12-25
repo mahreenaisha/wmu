@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 from wmu import __version__
@@ -28,6 +29,18 @@ from wmu.events import (
     load_history,
     mark_notified,
     record_agent_start,
+)
+from wmu.integrations.agents import (
+    AGENT_NAMES,
+    get_agent_statuses,
+    install_agent,
+    uninstall_agent,
+)
+from wmu.integrations.shells import (
+    SHELL_NAMES,
+    get_shell_statuses,
+    install_shell,
+    uninstall_shell,
 )
 from wmu.presence import check_user_awake
 
@@ -125,15 +138,22 @@ def _handle_agent_hook(agent: str, payload: dict[str, Any], config: dict[str, An
         payload.get("hookEventName")
         or payload.get("hook_event_name")
         or payload.get("event")
+        or payload.get("type")
         or ""
     ).strip()
     session_id = str(
         payload.get("conversationId")
         or payload.get("conversation_id")
         or payload.get("session_id")
+        or payload.get("thread-id")
         or "default"
     )
-    label = str(payload.get("lastUserInput") or payload.get("prompt") or agent).strip()[:80]
+    label = str(
+        payload.get("lastUserInput")
+        or payload.get("prompt")
+        or payload.get("last-assistant-message")
+        or agent
+    ).strip()[:80]
 
     # Start-of-turn events: record timestamp to measure total response wait time
     if event_name == "PreInvocation":
@@ -142,9 +162,11 @@ def _handle_agent_hook(agent: str, payload: dict[str, Any], config: dict[str, An
             record_agent_start(agent, session_id)
         return
 
-    if event_name in ("UserPromptSubmit", "beforeSubmitPrompt", "SessionStart"):
-        if event_name != "SessionStart":
-            record_agent_start(agent, session_id)
+    if event_name in ("UserPromptSubmit", "beforeSubmitPrompt", "BeforeAgent"):
+        record_agent_start(agent, session_id)
+        return
+
+    if event_name == "SessionStart":
         return
 
     # Attention / waiting-for-input events
@@ -159,7 +181,7 @@ def _handle_agent_hook(agent: str, payload: dict[str, Any], config: dict[str, An
         return
 
     # Stop / turn-complete events
-    if event_name in ("Stop", "stop", "afterAgentResponse"):
+    if event_name in ("Stop", "stop", "afterAgentResponse", "AfterAgent", "agent-turn-complete"):
         reason = str(payload.get("terminationReason") or payload.get("stopReason") or "").upper()
         if reason == "USER_CANCELED":
             return
@@ -290,6 +312,88 @@ def _cmd_config(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_integration_statuses(workspace: Path | None = None) -> None:
+    print("Integrations:")
+    for item in [*get_agent_statuses(workspace=workspace), *get_shell_statuses()]:
+        if item.installed:
+            badge = "installed"
+        elif item.detected:
+            badge = "available"
+        else:
+            badge = "not found"
+        note = f" ({item.note})" if item.note else ""
+        print(f"  [{item.kind:<5}] {item.name:<12} {badge:<10} {item.target_path}{note}")
+
+
+def _cmd_setup(args: argparse.Namespace) -> int:
+    workspace = Path(args.workspace).resolve() if args.workspace else None
+    if args.list_only:
+        _print_integration_statuses(workspace=workspace)
+        return 0
+
+    selected_agents = list(args.agent or [])
+    selected_shells = list(args.shell or [])
+
+    if not selected_agents and not selected_shells:
+        agent_statuses = get_agent_statuses(workspace=workspace)
+        shell_statuses = get_shell_statuses()
+        selected_agents = [s.name for s in agent_statuses if args.all_targets or s.detected]
+        selected_shells = [s.name for s in shell_statuses if args.all_targets or s.detected]
+
+    if not selected_agents and not selected_shells:
+        print("No supported IDE agents or shells detected. Use --agent / --shell to target one explicitly.")
+        return 0
+
+    if args.dry_run:
+        print("Dry run — would install:")
+        for name in selected_agents:
+            print(f"  agent: {name}")
+        for name in selected_shells:
+            print(f"  shell: {name}")
+        return 0
+
+    had_error = False
+    for name in selected_agents:
+        res = install_agent(name, workspace=workspace if name == "antigravity" else None)
+        if not res.ok and res.action == "error":
+            had_error = True
+        bak = f" (backup: {res.backup})" if res.backup else ""
+        msg = f" — {res.message}" if res.message else ""
+        print(f"[agent] {res.name:<12} {res.action:<11} {res.path or ''}{bak}{msg}")
+
+    for name in selected_shells:
+        res = install_shell(name)
+        if not res.ok and res.action == "error":
+            had_error = True
+        bak = f" (backup: {res.backup})" if res.backup else ""
+        msg = f" — {res.message}" if res.message else ""
+        print(f"[shell] {res.name:<12} {res.action:<11} {res.path or ''}{bak}{msg}")
+
+    return 1 if had_error else 0
+
+
+def _cmd_uninstall(args: argparse.Namespace) -> int:
+    workspace = Path(args.workspace).resolve() if args.workspace else None
+    selected_agents = list(args.agent or [])
+    selected_shells = list(args.shell or [])
+
+    if not selected_agents and not selected_shells:
+        selected_agents = list(AGENT_NAMES)
+        selected_shells = list(SHELL_NAMES)
+
+    for name in selected_agents:
+        res = uninstall_agent(name, workspace=workspace if name == "antigravity" else None)
+        if res.action != "skipped":
+            print(f"[agent] {res.name:<12} {res.action:<11} {res.path or ''}")
+
+    for name in selected_shells:
+        res = uninstall_shell(name)
+        if res.action != "skipped":
+            print(f"[shell] {res.name:<12} {res.action:<11} {res.path or ''}")
+
+    return 0
+
+
 def _cmd_status(args: argparse.Namespace) -> int:
     config = load_config()
     env = detect_environment()
@@ -309,6 +413,8 @@ def _cmd_status(args: argparse.Namespace) -> int:
         state = "on" if enabled else "off"
         warn_suffix = f" [WARNING: {warning}]" if warning else ""
         print(f"  {ev:<16} [{state}] {path}{warn_suffix}")
+
+    _print_integration_statuses()
 
     history = load_history(limit=5)
     if history:
@@ -369,6 +475,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_cfg = sub.add_parser("config", help="Show or update config values.")
     p_cfg.add_argument("--set", dest="set_kv", default=None, help="Set a dotted key: key=value")
     p_cfg.set_defaults(func=_cmd_config)
+
+    p_setup = sub.add_parser("setup", help="Install IDE agent and shell hooks.")
+    p_setup.add_argument("--list", dest="list_only", action="store_true", help="List detected integrations without modifying anything.")
+    p_setup.add_argument("--agent", action="append", choices=AGENT_NAMES, help="Install specific IDE agent hook(s).")
+    p_setup.add_argument("--shell", action="append", choices=SHELL_NAMES, help="Install specific shell hook(s).")
+    p_setup.add_argument("--all", dest="all_targets", action="store_true", help="Install even if not auto-detected.")
+    p_setup.add_argument("--workspace", default=None, help="Install Antigravity hook into <workspace>/.agents/hooks.json.")
+    p_setup.add_argument("--dry-run", action="store_true", help="Show what would be installed without writing files.")
+    p_setup.set_defaults(func=_cmd_setup)
+
+    p_uninstall = sub.add_parser("uninstall", help="Remove wmu hooks cleanly while keeping unrelated settings.")
+    p_uninstall.add_argument("--agent", action="append", choices=AGENT_NAMES, help="Remove specific IDE agent hook(s).")
+    p_uninstall.add_argument("--shell", action="append", choices=SHELL_NAMES, help="Remove specific shell hook(s).")
+    p_uninstall.add_argument("--workspace", default=None, help="Remove Antigravity hook from <workspace>/.agents/hooks.json.")
+    p_uninstall.set_defaults(func=_cmd_uninstall)
 
     return parser
 
