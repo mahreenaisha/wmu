@@ -21,6 +21,8 @@ class TestConfig(unittest.TestCase):
 
     def test_defaults_include_10s_thresholds_and_cursor_mode(self) -> None:
         cfg = config.load_config()
+        self.assertEqual(cfg["agent_trigger_mode"], "delay_after_reply")
+        self.assertEqual(cfg["agent_after_reply_delay"], 10.0)
         self.assertEqual(cfg["agent_wait_threshold"], 10.0)
         self.assertEqual(cfg["cmd_threshold"], 10.0)
         self.assertEqual(cfg["presence"]["mode"], "cursor")

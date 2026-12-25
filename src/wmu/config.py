@@ -57,6 +57,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "repeat": 1,
     "repeat_interval": 2.0,
     "cooldown_seconds": 3.0,
+    "agent_trigger_mode": "delay_after_reply",
+    "agent_after_reply_delay": 10.0,
     "agent_wait_threshold": 10.0,
     "cmd_threshold": 10.0,
     "cmd_filter_mode": "all",
@@ -138,6 +140,10 @@ def get_pid_path() -> Path:
 
 def get_stop_flag_path() -> Path:
     return get_config_dir() / "stop.flag"
+
+
+def get_agent_turn_path() -> Path:
+    return get_config_dir() / "agent_turn.ts"
 
 
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:

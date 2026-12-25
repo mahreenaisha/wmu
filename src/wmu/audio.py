@@ -57,27 +57,66 @@ def build_ps_play_script(
     repeat_interval: float = 2.0,
     stop_flag_win_path: str = "",
     presence_cfg: dict[str, Any] | None = None,
+    delay_seconds: float = 0.0,
+    agent_turn_win_path: str = "",
+    expected_turn_token: str = "",
 ) -> str:
-    """Build a single PowerShell script that optionally checks presence and plays audio."""
+    """Build a single PowerShell script that optionally delays, checks presence, and plays audio."""
     vol = max(0.0, min(1.0, volume / 100.0))
     rep = int(repeat)
     interval_ms = max(100, int(repeat_interval * 1000))
+    delay_ms = max(0, int(delay_seconds * 1000))
     ext = Path(win_sound_path).suffix.lower()
 
     lines: list[str] = []
-    if presence_cfg:
+    quoted_sound = ps_quote(win_sound_path)
+    quoted_stop = ps_quote(stop_flag_win_path) if stop_flag_win_path else "''"
+    quoted_turn_path = ps_quote(agent_turn_win_path) if agent_turn_win_path else "''"
+    quoted_turn_tok = ps_quote(expected_turn_token)
+
+    lines.append(f"$soundPath = {quoted_sound}")
+    lines.append(f"$stopFlag = {quoted_stop}")
+    lines.append(f"$turnFile = {quoted_turn_path}")
+    lines.append(f"$expectedTurn = {quoted_turn_tok}")
+    lines.append(f"$delayMs = {delay_ms}")
+    lines.append(f"$maxRepeat = {rep}")
+    lines.append(f"$intervalMs = {interval_ms}")
+    lines.append(f"$vol = {vol:.2f}")
+
+    if delay_ms > 0:
+        p_mode = str((presence_cfg or {}).get("mode", "cursor")).lower() if presence_cfg else "always"
+        jitter_px = max(0, int((presence_cfg or {}).get("jitter_px", 3)))
+        idle_seconds = max(0.5, float((presence_cfg or {}).get("idle_seconds", 10.0)))
+        if p_mode == "cursor":
+            lines.append("try { Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop; $startPos = [System.Windows.Forms.Cursor]::Position } catch { $startPos = $null }")
+        elif p_mode == "input":
+            lines.append(build_ps_presence_snippet(presence_cfg or {}))
+        lines.append("$waited = 0")
+        lines.append("while ($waited -lt $delayMs) {")
+        lines.append("  if ($stopFlag -and (Test-Path -LiteralPath $stopFlag)) { Write-Output 'WMU_STATUS:stopped'; exit 0 }")
+        lines.append("  if ($turnFile -and $expectedTurn -and (Test-Path -LiteralPath $turnFile)) {")
+        lines.append("    try { $curTok = (Get-Content -LiteralPath $turnFile -Raw).Trim(); if ($curTok -and $curTok -ne $expectedTurn) { Write-Output 'WMU_STATUS:suppressed:new_prompt'; exit 0 } } catch {}")
+        lines.append("  }")
+        if p_mode == "cursor":
+            lines.append("  if ($startPos -ne $null) {")
+            lines.append("    try {")
+            lines.append("      $curPos = [System.Windows.Forms.Cursor]::Position")
+            lines.append("      $dx = $curPos.X - $startPos.X; $dy = $curPos.Y - $startPos.Y")
+            lines.append("      $dist = [Math]::Sqrt(($dx * $dx) + ($dy * $dy))")
+            lines.append(f"      if ($dist -gt {jitter_px}) {{ Write-Output ('WMU_STATUS:suppressed:cursor_moving:' + [Math]::Round($dist, 1) + 'px'); exit 0 }}")
+            lines.append("    } catch {}")
+            lines.append("  }")
+        elif p_mode == "input":
+            lines.append(f"  try {{ if ([WmuIdle]::IdleSeconds() -lt {idle_seconds:.2f}) {{ Write-Output 'WMU_STATUS:suppressed:input_active'; exit 0 }} }} catch {{}}")
+        lines.append("  $step = [Math]::Min(500, $delayMs - $waited)")
+        lines.append("  Start-Sleep -Milliseconds $step")
+        lines.append("  $waited += $step")
+        lines.append("}")
+    elif presence_cfg:
         snippet = build_ps_presence_snippet(presence_cfg)
         if snippet:
             lines.append(snippet)
 
-    quoted_sound = ps_quote(win_sound_path)
-    quoted_stop = ps_quote(stop_flag_win_path) if stop_flag_win_path else "''"
-
-    lines.append(f"$soundPath = {quoted_sound}")
-    lines.append(f"$stopFlag = {quoted_stop}")
-    lines.append(f"$maxRepeat = {rep}")
-    lines.append(f"$intervalMs = {interval_ms}")
-    lines.append(f"$vol = {vol:.2f}")
     lines.append("if (-not (Test-Path -LiteralPath $soundPath)) {")
     lines.append("  Write-Output 'WMU_STATUS:error:sound_not_found'")
     lines.append("  exit 1")
@@ -143,14 +182,81 @@ def _parse_ps_output(stdout: str, returncode: int, stderr: str) -> PlayResult:
     return PlayResult("error", "powershell", (stderr or stdout).strip()[:200])
 
 
+def _wait_delay_windows_native(
+    delay_seconds: float,
+    config: dict[str, Any],
+    *,
+    check_presence: bool,
+    stop_flag: Path,
+    turn_token: str,
+) -> PlayResult | None:
+    """Wait delay_seconds on native Windows, cancelling on stop/new prompt/cursor move."""
+    from wmu.config import get_agent_turn_path
+    from wmu.presence import _win_get_cursor_pos, _win_get_idle_seconds, cursor_delta
+
+    presence_cfg = config.get("presence", {}) if check_presence else {"mode": "always"}
+    mode = str(presence_cfg.get("mode", "cursor")).lower()
+    jitter_px = max(0, int(presence_cfg.get("jitter_px", 3)))
+    idle_threshold = max(0.5, float(presence_cfg.get("idle_seconds", 10.0)))
+    turn_path = get_agent_turn_path()
+
+    start_pos: tuple[int, int] | None = None
+    if mode == "cursor":
+        try:
+            start_pos = _win_get_cursor_pos()
+        except Exception:
+            start_pos = None
+
+    waited = 0.0
+    while waited < delay_seconds:
+        if stop_flag.exists():
+            return PlayResult("stopped", "win_ctypes", "stopped by user")
+        if turn_token and turn_path.is_file():
+            try:
+                cur_tok = turn_path.read_text(encoding="utf-8").strip()
+                if cur_tok and cur_tok != turn_token:
+                    return PlayResult("suppressed", "win_ctypes", "new_prompt")
+            except OSError:
+                pass
+        if mode == "cursor" and start_pos is not None:
+            try:
+                dist = cursor_delta(start_pos, _win_get_cursor_pos())
+                if dist > jitter_px:
+                    return PlayResult("suppressed", "win_ctypes", f"cursor_moving:{dist:.1f}px")
+            except Exception:
+                pass
+        elif mode == "input":
+            try:
+                if _win_get_idle_seconds() < idle_threshold:
+                    return PlayResult("suppressed", "win_ctypes", "input_active")
+            except Exception:
+                pass
+        step = min(0.5, delay_seconds - waited)
+        time.sleep(step)
+        waited += step
+    return None
+
+
 def _play_windows_native(
     sound_path: Path,
     config: dict[str, Any],
     *,
     check_presence: bool,
     stop_flag: Path,
+    delay_seconds: float = 0.0,
+    turn_token: str = "",
 ) -> PlayResult:
-    if check_presence:
+    if delay_seconds > 0:
+        early = _wait_delay_windows_native(
+            delay_seconds,
+            config,
+            check_presence=check_presence,
+            stop_flag=stop_flag,
+            turn_token=turn_token,
+        )
+        if early is not None:
+            return early
+    elif check_presence:
         presence = check_user_awake(config)
         if presence.awake:
             return PlayResult("suppressed", "win_ctypes", f"{presence.status}:{presence.detail}")
@@ -208,7 +314,11 @@ def _play_wsl_bridge(
     *,
     check_presence: bool,
     stop_flag: Path,
+    delay_seconds: float = 0.0,
+    turn_token: str = "",
 ) -> PlayResult:
+    from wmu.config import get_agent_turn_path
+
     ps = shutil.which("powershell.exe")
     if not ps:
         sys.stdout.write("\a")
@@ -217,6 +327,7 @@ def _play_wsl_bridge(
 
     win_sound = to_windows_path(sound_path)
     win_stop = to_windows_path(stop_flag)
+    win_turn = to_windows_path(get_agent_turn_path()) if turn_token else ""
     presence_cfg = config.get("presence", {}) if check_presence else None
     script = build_ps_play_script(
         win_sound,
@@ -225,6 +336,9 @@ def _play_wsl_bridge(
         repeat_interval=float(config.get("repeat_interval", 2.0)),
         stop_flag_win_path=win_stop,
         presence_cfg=presence_cfg,
+        delay_seconds=delay_seconds,
+        agent_turn_win_path=win_turn,
+        expected_turn_token=turn_token,
     )
     proc = subprocess.run(
         [ps, "-NoProfile", "-NonInteractive", "-STA", "-Command", script],
@@ -240,8 +354,10 @@ def play_sync(
     config: dict[str, Any],
     *,
     check_presence: bool = True,
+    delay_seconds: float = 0.0,
+    turn_token: str = "",
 ) -> PlayResult:
-    """Play sound synchronously (with optional presence check)."""
+    """Play sound synchronously (with optional post-reply delay and presence check)."""
     stop_flag = get_stop_flag_path()
     try:
         stop_flag.unlink(missing_ok=True)
@@ -250,9 +366,23 @@ def play_sync(
 
     try:
         if is_windows():
-            return _play_windows_native(sound_path, config, check_presence=check_presence, stop_flag=stop_flag)
+            return _play_windows_native(
+                sound_path,
+                config,
+                check_presence=check_presence,
+                stop_flag=stop_flag,
+                delay_seconds=delay_seconds,
+                turn_token=turn_token,
+            )
         if is_wsl():
-            return _play_wsl_bridge(sound_path, config, check_presence=check_presence, stop_flag=stop_flag)
+            return _play_wsl_bridge(
+                sound_path,
+                config,
+                check_presence=check_presence,
+                stop_flag=stop_flag,
+                delay_seconds=delay_seconds,
+                turn_token=turn_token,
+            )
         sys.stdout.write("\a")
         sys.stdout.flush()
         return PlayResult("played", "bell", "non-Windows/WSL environment; used terminal bell")
@@ -270,6 +400,8 @@ def spawn_detached(
     exit_code: int | None = None,
     label: str = "",
     warning: str | None = None,
+    delay_seconds: float = 0.0,
+    turn_token: str = "",
 ) -> None:
     """Launch detached playback worker so hooks and shell prompts return immediately."""
     payload = json.dumps(
@@ -282,6 +414,8 @@ def spawn_detached(
             "exit_code": exit_code,
             "label": label,
             "warning": warning or "",
+            "delay_seconds": delay_seconds,
+            "turn_token": turn_token,
         }
     )
     cmd = [sys.executable, "-m", "wmu._play", payload]

@@ -62,13 +62,35 @@ class TestCLI(unittest.TestCase):
         spawn.assert_called_once()
         self.assertEqual(spawn.call_args.args[0], "agent_done")
 
-    def test_antigravity_hook_skips_short_turn(self) -> None:
+    def test_antigravity_hook_schedules_10s_delay_after_reply_by_default(self) -> None:
         events.record_agent_start("antigravity", "c2")
+        expected_token = events.get_current_agent_turn_token()
         stop_payload = json.dumps(
             {
                 "hookEventName": "Stop",
                 "terminationReason": "NO_TOOL_CALL",
                 "conversationId": "c2",
+            }
+        )
+        out = io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO(stop_payload)), mock.patch("sys.stdout", out), mock.patch.object(
+            cli, "spawn_detached"
+        ) as spawn:
+            rc = cli.main(["hook", "--agent", "antigravity"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.getvalue().strip(), "{}")
+        spawn.assert_called_once()
+        self.assertEqual(spawn.call_args.kwargs["delay_seconds"], 10.0)
+        self.assertEqual(spawn.call_args.kwargs["turn_token"], expected_token)
+
+    def test_antigravity_hook_skips_short_turn_in_wait_threshold_mode(self) -> None:
+        cli.main(["config", "--set", "agent_trigger_mode=wait_threshold"])
+        events.record_agent_start("antigravity", "c3")
+        stop_payload = json.dumps(
+            {
+                "hookEventName": "Stop",
+                "terminationReason": "NO_TOOL_CALL",
+                "conversationId": "c3",
             }
         )
         out = io.StringIO()

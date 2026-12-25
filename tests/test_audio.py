@@ -32,6 +32,20 @@ class TestAudio(unittest.TestCase):
         self.assertIn("System.Windows.Media.MediaPlayer", script)
         self.assertIn("$vol = 0.65", script)
 
+    def test_build_ps_play_script_watches_cursor_and_turn_during_delay(self) -> None:
+        script = audio.build_ps_play_script(
+            r"C:\sounds\agent_done.wav",
+            volume=80,
+            presence_cfg={"mode": "cursor", "jitter_px": 3},
+            delay_seconds=10.0,
+            agent_turn_win_path=r"C:\Users\me\agent_turn.ts",
+            expected_turn_token="1234.500000",
+        )
+        self.assertIn("$delayMs = 10000", script)
+        self.assertIn("WMU_STATUS:suppressed:new_prompt", script)
+        self.assertIn("WMU_STATUS:suppressed:cursor_moving:", script)
+        self.assertIn("$startPos = [System.Windows.Forms.Cursor]::Position", script)
+
     def test_parse_ps_output(self) -> None:
         r_sup = audio._parse_ps_output("WMU_STATUS:suppressed:cursor_moving:18.2px\n", 0, "")
         self.assertEqual(r_sup.status, "suppressed")

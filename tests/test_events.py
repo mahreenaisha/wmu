@@ -60,6 +60,7 @@ class TestEvents(unittest.TestCase):
 
     def test_thresholds_and_cooldown(self) -> None:
         cfg = config.load_config()
+        cfg["agent_trigger_mode"] = "wait_threshold"
         short_agent = events.evaluate_event("agent_done", cfg, duration=4.2, now_ts=100.0)
         self.assertFalse(short_agent.should_notify)
         self.assertEqual(short_agent.reason, "below_threshold")
@@ -74,6 +75,12 @@ class TestEvents(unittest.TestCase):
 
         after = events.evaluate_event("agent_done", cfg, duration=15.0, now_ts=105.0)
         self.assertTrue(after.should_notify)
+
+    def test_delay_after_reply_allows_short_turns(self) -> None:
+        cfg = config.load_config()
+        cfg["agent_trigger_mode"] = "delay_after_reply"
+        decision = events.evaluate_event("agent_done", cfg, duration=1.5, now_ts=200.0)
+        self.assertTrue(decision.should_notify)
 
     def test_wmu_active_suppresses_shell_hook_double_beep(self) -> None:
         cfg = config.load_config()

@@ -36,6 +36,8 @@ def main(argv: list[str] | None = None) -> int:
             sound_path,
             config,
             check_presence=bool(payload.get("check_presence", True)),
+            delay_seconds=float(payload.get("delay_seconds", 0.0) or 0.0),
+            turn_token=str(payload.get("turn_token", "")),
         )
         detail = result.detail
         warning = str(payload.get("warning") or "")

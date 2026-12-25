@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from wmu.config import atomic_write_json, get_history_path, get_state_path, load_json
+from wmu.config import atomic_write_json, get_agent_turn_path, get_history_path, get_state_path, load_json
 
 MAX_HISTORY_ENTRIES = 50
 AGENT_START_MAX_AGE_SECONDS = 7200.0
@@ -65,7 +65,7 @@ def _save_state(state: dict[str, Any]) -> None:
 
 
 def record_agent_start(source: str, session_id: str, timestamp: float | None = None) -> None:
-    """Record when an IDE agent turn started so Stop can compute total wait time."""
+    """Record when an IDE agent turn started so Stop can compute wait time / cancel stale alerts."""
     now = time.time() if timestamp is None else timestamp
     state = _load_state()
     starts = state.setdefault("agent_starts", {})
@@ -73,6 +73,20 @@ def record_agent_start(source: str, session_id: str, timestamp: float | None = N
     key = f"{source}:{session_id or 'default'}"
     starts[key] = now
     _save_state(state)
+    try:
+        turn_path = get_agent_turn_path()
+        turn_path.parent.mkdir(parents=True, exist_ok=True)
+        turn_path.write_text(f"{now:.6f}\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def get_current_agent_turn_token() -> str:
+    """Return the current agent turn timestamp token (empty string if unset)."""
+    try:
+        return get_agent_turn_path().read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
 
 
 def consume_agent_elapsed(
@@ -257,9 +271,11 @@ def evaluate_event(
                 return EventDecision(False, event, "below_threshold", duration, exit_code, source, display_label)
 
         elif event == "agent_done":
-            threshold = float(config.get("agent_wait_threshold", 10.0) or 0.0)
-            if duration is not None and duration < threshold:
-                return EventDecision(False, event, "below_threshold", duration, exit_code, source, display_label)
+            mode = str(config.get("agent_trigger_mode", "delay_after_reply"))
+            if mode == "wait_threshold":
+                threshold = float(config.get("agent_wait_threshold", 10.0) or 0.0)
+                if duration is not None and duration < threshold:
+                    return EventDecision(False, event, "below_threshold", duration, exit_code, source, display_label)
 
         if is_on_cooldown(event, config, now=now_ts):
             return EventDecision(False, event, "cooldown", duration, exit_code, source, display_label)

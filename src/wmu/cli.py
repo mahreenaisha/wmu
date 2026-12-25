@@ -26,6 +26,7 @@ from wmu.events import (
     consume_agent_elapsed,
     detect_environment,
     evaluate_event,
+    get_current_agent_turn_token,
     load_history,
     mark_notified,
     record_agent_start,
@@ -58,6 +59,8 @@ def _dispatch_notification(
     from_shell_hook: bool = False,
     sync: bool = False,
     check_presence: bool = True,
+    delay_seconds: float = 0.0,
+    turn_token: str = "",
 ) -> int:
     decision = evaluate_event(
         event,
@@ -85,7 +88,13 @@ def _dispatch_notification(
     mark_notified(event)
 
     if sync:
-        result = play_sync(sound_path, config, check_presence=check_presence)
+        result = play_sync(
+            sound_path,
+            config,
+            check_presence=check_presence,
+            delay_seconds=delay_seconds,
+            turn_token=turn_token,
+        )
         detail = result.detail
         if warning:
             detail = f"{detail}; {warning}".strip("; ")
@@ -112,6 +121,8 @@ def _dispatch_notification(
         exit_code=exit_code,
         label=decision.label,
         warning=warning,
+        delay_seconds=delay_seconds,
+        turn_token=turn_token,
     )
     return 0
 
@@ -187,6 +198,11 @@ def _handle_agent_hook(agent: str, payload: dict[str, Any], config: dict[str, An
             return
         elapsed = consume_agent_elapsed(agent, session_id)
         event_key = "agent_attention" if reason == "ERROR" else "agent_done"
+        delay_seconds = 0.0
+        turn_token = ""
+        if event_key == "agent_done" and str(config.get("agent_trigger_mode", "delay_after_reply")) == "delay_after_reply":
+            delay_seconds = max(0.0, float(config.get("agent_after_reply_delay", 10.0) or 0.0))
+            turn_token = get_current_agent_turn_token()
         _dispatch_notification(
             event_key,
             config,
@@ -194,6 +210,8 @@ def _handle_agent_hook(agent: str, payload: dict[str, Any], config: dict[str, An
             source=agent,
             label=label,
             check_presence=True,
+            delay_seconds=delay_seconds,
+            turn_token=turn_token,
         )
 
 
@@ -403,7 +421,11 @@ def _cmd_status(args: argparse.Namespace) -> int:
     print(f"Config:           {get_config_path()}")
     print(f"Enabled:          {config.get('enabled', True)}")
     print(f"Volume / Repeat:  {config.get('volume', 80)}% / {config.get('repeat', 1)}x")
-    print(f"Agent wait min:   {config.get('agent_wait_threshold', 10.0)}s")
+    agent_mode = str(config.get("agent_trigger_mode", "delay_after_reply"))
+    if agent_mode == "delay_after_reply":
+        print(f"Agent trigger:    {agent_mode} (wait {config.get('agent_after_reply_delay', 10.0)}s after reply)")
+    else:
+        print(f"Agent trigger:    {agent_mode} (min {config.get('agent_wait_threshold', 10.0)}s)")
     print(f"Command min:      {config.get('cmd_threshold', 10.0)}s ({config.get('cmd_filter_mode', 'all')})")
     print(f"Presence mode:    {presence.get('mode', 'cursor')} (jitter <= {presence.get('jitter_px', 3)}px)")
     print("Sounds:")
