@@ -102,22 +102,28 @@ def get_wmu_posix_command() -> str:
     return f'PYTHONPATH="{src_dir}" "{sys.executable}" -m wmu.cli'
 
 
+def _quote_posix_if_needed(value: str) -> str:
+    return f'"{value}"' if any(ch in value for ch in (" ", "\t", "(", ")")) else value
+
+
 def get_wmu_windows_command() -> str:
     """Return the command string to invoke wmu from Windows-side hooks/shells."""
     if is_windows():
         found = shutil.which("wmu")
         if found:
             return f'"{found}"' if " " in found else found
-        return f'"{sys.executable}" -m wmu.cli'
+        exe = f'"{sys.executable}"' if " " in sys.executable else sys.executable
+        return f"{exe} -m wmu.cli"
 
     # Inside WSL2, bridge Windows-hosted IDEs / PowerShell back into this WSL distro.
     distro = os.environ.get("WSL_DISTRO_NAME", "").strip()
     distro_flag = f"-d {distro} " if distro else ""
     found = shutil.which("wmu")
     if found:
-        return f"wsl.exe {distro_flag}-- {found}"
-    src_dir = get_src_dir()
-    return f'wsl.exe {distro_flag}-- env PYTHONPATH="{src_dir}" "{sys.executable}" -m wmu.cli'
+        return f"wsl.exe {distro_flag}-- {_quote_posix_if_needed(found)}"
+    src_dir = _quote_posix_if_needed(str(get_src_dir()))
+    py_exe = _quote_posix_if_needed(sys.executable)
+    return f"wsl.exe {distro_flag}-- env PYTHONPATH={src_dir} {py_exe} -m wmu.cli"
 
 
 def get_windows_user_home_from_wsl() -> Path | None:

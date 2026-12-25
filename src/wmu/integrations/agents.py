@@ -97,47 +97,76 @@ def _pick_agent_home(relative_marker: str) -> Path:
     return homes[0]
 
 
-def _antigravity_path(workspace: Path | None = None) -> Path:
+def _antigravity_paths(workspace: Path | None = None) -> list[Path]:
     if workspace is not None:
-        return workspace / ".agents" / "hooks.json"
-    return _pick_agent_home(".gemini/config") / ".gemini" / "config" / "hooks.json"
+        return [workspace / ".agents" / "hooks.json"]
+    override = os.environ.get("WMU_TEST_HOME")
+    if override:
+        return [Path(override) / ".gemini" / "config" / "hooks.json"]
+    detected = [h / ".gemini" / "config" / "hooks.json" for h in _candidate_homes() if (h / ".gemini" / "config").exists()]
+    if detected:
+        return detected
+    return [Path.home() / ".gemini" / "config" / "hooks.json"]
+
+
+def _antigravity_path(workspace: Path | None = None) -> Path:
+    return _antigravity_paths(workspace)[0]
 
 
 def _antigravity_status(workspace: Path | None = None) -> IntegrationStatus:
-    path = _antigravity_path(workspace)
-    detected = path.parent.exists() or path.is_file()
-    data = load_json(path, {})
-    installed = isinstance(data, dict) and WMU_ANTIGRAVITY_KEY in data
+    paths = _antigravity_paths(workspace)
+    detected = any(p.parent.exists() or p.is_file() for p in paths)
+    installed_paths = [
+        p for p in paths if isinstance(load_json(p, {}), dict) and WMU_ANTIGRAVITY_KEY in load_json(p, {})
+    ]
+    installed = len(installed_paths) == len(paths) and len(paths) > 0
     scope = "workspace" if workspace is not None else "global"
-    return IntegrationStatus("agent", "antigravity", f"Antigravity ({scope})", path, detected, installed)
+    note = ""
+    if len(paths) > 1:
+        note = f"{len(installed_paths)}/{len(paths)} configs: " + ", ".join(str(p) for p in paths)
+    return IntegrationStatus("agent", "antigravity", f"Antigravity ({scope})", paths[0], detected, installed, note)
 
 
 def _antigravity_install(workspace: Path | None = None) -> IntegrationResult:
-    path = _antigravity_path(workspace)
-    backup = backup_file(path)
-    data = load_json(path, {})
-    if not isinstance(data, dict):
-        data = {}
-    cmd = _command_for_path(path, "antigravity")
-    data[WMU_ANTIGRAVITY_KEY] = {
-        "PreInvocation": [{"type": "command", "command": cmd, "timeout": 10}],
-        "Stop": [{"type": "command", "command": cmd, "timeout": 10}],
-    }
-    atomic_write_json(path, data)
-    return IntegrationResult("antigravity", True, "installed", path, backup, f"hook cmd: {cmd}")
+    paths = _antigravity_paths(workspace)
+    last_backup: Path | None = None
+    cmds: list[str] = []
+    for path in paths:
+        backup = backup_file(path)
+        if backup is not None:
+            last_backup = backup
+        data = load_json(path, {})
+        if not isinstance(data, dict):
+            data = {}
+        cmd = _command_for_path(path, "antigravity")
+        data[WMU_ANTIGRAVITY_KEY] = {
+            "PreInvocation": [{"type": "command", "command": cmd, "timeout": 10}],
+            "Stop": [{"type": "command", "command": cmd, "timeout": 10}],
+        }
+        atomic_write_json(path, data)
+        cmds.append(f"{path} -> {cmd}")
+    return IntegrationResult("antigravity", True, "installed", paths[0], last_backup, "; ".join(cmds))
 
 
 def _antigravity_uninstall(workspace: Path | None = None) -> IntegrationResult:
-    path = _antigravity_path(workspace)
-    if not path.is_file():
-        return IntegrationResult("antigravity", True, "skipped", path, None, "not installed")
-    data = load_json(path, {})
-    if not isinstance(data, dict) or WMU_ANTIGRAVITY_KEY not in data:
-        return IntegrationResult("antigravity", True, "skipped", path, None, "not installed")
-    backup = backup_file(path)
-    data.pop(WMU_ANTIGRAVITY_KEY, None)
-    atomic_write_json(path, data)
-    return IntegrationResult("antigravity", True, "uninstalled", path, backup)
+    paths = _antigravity_paths(workspace)
+    removed_any = False
+    last_backup: Path | None = None
+    for path in paths:
+        if not path.is_file():
+            continue
+        data = load_json(path, {})
+        if not isinstance(data, dict) or WMU_ANTIGRAVITY_KEY not in data:
+            continue
+        backup = backup_file(path)
+        if backup is not None:
+            last_backup = backup
+        data.pop(WMU_ANTIGRAVITY_KEY, None)
+        atomic_write_json(path, data)
+        removed_any = True
+    if not removed_any:
+        return IntegrationResult("antigravity", True, "skipped", paths[0], None, "not installed")
+    return IntegrationResult("antigravity", True, "uninstalled", paths[0], last_backup)
 
 
 def _grouped_json_hooks_status(name: str, label: str, marker: str, rel_file: str, event_keys: tuple[str, ...]) -> IntegrationStatus:

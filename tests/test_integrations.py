@@ -152,6 +152,37 @@ class TestIntegrations(unittest.TestCase):
         self.assertTrue((ws / ".agents" / "hooks.json").is_file())
         self.assertEqual(cli.main(["uninstall", "--agent", "antigravity", "--workspace", str(ws)]), 0)
 
+    def test_antigravity_multi_home_install_and_uninstall(self) -> None:
+        wsl_home = self.home / "wsl_home"
+        win_home = self.home / "mnt_c_home"
+        (wsl_home / ".gemini" / "config").mkdir(parents=True)
+        (win_home / ".gemini" / "config").mkdir(parents=True)
+
+        with mock.patch.dict(os.environ, {"WMU_TEST_HOME": ""}, clear=False), mock.patch.object(
+            agents, "_candidate_homes", return_value=[wsl_home, win_home]
+        ):
+            res = agents.install_agent("antigravity")
+            self.assertTrue(res.ok)
+            wsl_hooks = wsl_home / ".gemini" / "config" / "hooks.json"
+            win_hooks = win_home / ".gemini" / "config" / "hooks.json"
+            self.assertTrue(wsl_hooks.is_file())
+            self.assertTrue(win_hooks.is_file())
+            self.assertIn("wmu-notifier", json.loads(wsl_hooks.read_text(encoding="utf-8")))
+            self.assertIn("wmu-notifier", json.loads(win_hooks.read_text(encoding="utf-8")))
+
+            st = next(s for s in agents.get_agent_statuses() if s.name == "antigravity")
+            self.assertTrue(st.installed)
+            self.assertIn("2/2 configs", st.note)
+
+            un = agents.uninstall_agent("antigravity")
+            self.assertEqual(un.action, "uninstalled")
+            self.assertNotIn("wmu-notifier", json.loads(wsl_hooks.read_text(encoding="utf-8")))
+            self.assertNotIn("wmu-notifier", json.loads(win_hooks.read_text(encoding="utf-8")))
+
+    def test_windows_command_omits_unnecessary_quotes(self) -> None:
+        self.assertEqual(common._quote_posix_if_needed("/usr/bin/python3"), "/usr/bin/python3")
+        self.assertEqual(common._quote_posix_if_needed("/path with spaces/py"), '"/path with spaces/py"')
+
 
 if __name__ == "__main__":
     unittest.main()
