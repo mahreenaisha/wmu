@@ -1,0 +1,103 @@
+"""Unit tests for wmu.cli."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+from wmu import cli, events
+
+
+class TestCLI(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self._env = mock.patch.dict(os.environ, {"WMU_CONFIG_DIR": self._tmp.name}, clear=False)
+        self._env.start()
+        self.addCleanup(self._env.stop)
+
+    def test_antigravity_hook_tracks_wait_time_and_returns_empty_json(self) -> None:
+        # PreInvocation starts the timer
+        pre_payload = json.dumps(
+            {
+                "hookEventName": "PreInvocation",
+                "invocationNum": 0,
+                "conversationId": "c1",
+                "lastUserInput": "Build feature",
+            }
+        )
+        out = io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO(pre_payload)), mock.patch("sys.stdout", out), mock.patch.object(
+            cli, "spawn_detached"
+        ) as spawn:
+            rc = cli.main(["hook", "--agent", "antigravity"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.getvalue().strip(), "{}")
+        spawn.assert_not_called()
+
+        # Simulate elapsed >= 10s by backdating the start timestamp
+        state = events._load_state()
+        state["agent_starts"]["antigravity:c1"] -= 15.0
+        events._save_state(state)
+
+        stop_payload = json.dumps(
+            {
+                "hookEventName": "Stop",
+                "terminationReason": "NO_TOOL_CALL",
+                "conversationId": "c1",
+                "lastUserInput": "Build feature",
+            }
+        )
+        out = io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO(stop_payload)), mock.patch("sys.stdout", out), mock.patch.object(
+            cli, "spawn_detached"
+        ) as spawn:
+            rc = cli.main(["hook", "--agent", "antigravity"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.getvalue().strip(), "{}")
+        spawn.assert_called_once()
+        self.assertEqual(spawn.call_args.args[0], "agent_done")
+
+    def test_antigravity_hook_skips_short_turn(self) -> None:
+        events.record_agent_start("antigravity", "c2")
+        stop_payload = json.dumps(
+            {
+                "hookEventName": "Stop",
+                "terminationReason": "NO_TOOL_CALL",
+                "conversationId": "c2",
+            }
+        )
+        out = io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO(stop_payload)), mock.patch("sys.stdout", out), mock.patch.object(
+            cli, "spawn_detached"
+        ) as spawn:
+            rc = cli.main(["hook", "--agent", "antigravity"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.getvalue().strip(), "{}")
+        spawn.assert_not_called()
+
+    def test_hook_fails_open_on_malformed_json(self) -> None:
+        out = io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO("{broken")), mock.patch("sys.stdout", out):
+            rc = cli.main(["hook", "--agent", "antigravity"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.getvalue().strip(), "{}")
+
+    def test_mute_unmute_and_config_set(self) -> None:
+        self.assertEqual(cli.main(["mute"]), 0)
+        self.assertEqual(cli.main(["unmute"]), 0)
+        self.assertEqual(cli.main(["config", "--set", "agent_wait_threshold=12"]), 0)
+
+    def test_wmu_run_preserves_exit_code_and_sets_wmu_active(self) -> None:
+        with mock.patch.object(cli, "spawn_detached") as spawn:
+            rc = cli.main(["run", "--", "python3", "-c", "import os, sys; assert os.environ.get('WMU_ACTIVE') == '1'; sys.exit(0)"])
+        self.assertEqual(rc, 0)
+        spawn.assert_not_called()  # < 10s
+
+
+if __name__ == "__main__":
+    unittest.main()
