@@ -37,11 +37,13 @@ wmu run npm install
 | `wmu status` | Show runtime environment, settings, sound files, and recent history |
 | `wmu mute` / `wmu unmute` | Pause or resume notifications |
 | `wmu stop` | Stop an active repeating alarm loop |
+| `wmu setup [--list \| --agent X \| --shell X]` | Detect and install IDE agent & shell hooks safely (creates `.wmu.bak` backups) |
+| `wmu uninstall` | Remove `wmu` hooks while preserving unrelated settings |
 | `wmu config` | View config path and JSON |
 
 ## Roadmap
 
-- **Phase 1 (current):** Core CLI, wait-time tracking, cursor-movement suppression, Windows & WSL2 audio engine, bundled chimes, unit tests
-- **Phase 2:** Automatic IDE agent hook setup (`Antigravity`, `Claude Code`, `Cursor`, `Codex`, `Gemini CLI`) & shell hooks (`Bash`, `Zsh`, `PowerShell`, `Clink`/`cmd.exe`)
+- **Phase 1 (done):** Core CLI, wait-time tracking, cursor-movement suppression, Windows & WSL2 audio engine, bundled chimes, unit tests
+- **Phase 2 (current):** Automatic IDE agent hook setup (`Antigravity`, `Claude Code`, `Cursor`, `Codex`, `Gemini CLI`) & shell hooks (`Bash`, `Zsh`, `PowerShell`, `Clink`/`cmd.exe`)
 - **Phase 3:** Local web preferences UI (`wmu ui`) for sound picking/upload and settings
 - **Phase 4:** Optional Windows toast notifications & extended IDE coverage
