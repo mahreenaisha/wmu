@@ -1,0 +1,383 @@
+"""Command-line interface for wmu (Wake Me Up)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from typing import Any
+
+from wmu import __version__
+from wmu.audio import play_sync, spawn_detached, stop_playback
+from wmu.config import (
+    VALID_EVENTS,
+    get_config_path,
+    load_config,
+    resolve_sound_path,
+    save_config,
+    set_nested_value,
+)
+from wmu.events import (
+    append_history,
+    consume_agent_elapsed,
+    detect_environment,
+    evaluate_event,
+    load_history,
+    mark_notified,
+    record_agent_start,
+)
+from wmu.presence import check_user_awake
+
+
+def _dispatch_notification(
+    event: str,
+    config: dict[str, Any],
+    *,
+    duration: float | None = None,
+    exit_code: int | None = None,
+    source: str = "cli",
+    command: str = "",
+    label: str = "",
+    force: bool = False,
+    from_shell_hook: bool = False,
+    sync: bool = False,
+    check_presence: bool = True,
+) -> int:
+    decision = evaluate_event(
+        event,
+        config,
+        duration=duration,
+        exit_code=exit_code,
+        source=source,
+        command=command,
+        label=label,
+        force=force,
+        from_shell_hook=from_shell_hook,
+    )
+    if not decision.should_notify:
+        append_history(
+            event=event,
+            status=f"suppressed:{decision.reason}",
+            source=source,
+            duration=duration,
+            exit_code=exit_code,
+            label=decision.label,
+        )
+        return 0
+
+    sound_path, warning = resolve_sound_path(event, config)
+    mark_notified(event)
+
+    if sync:
+        result = play_sync(sound_path, config, check_presence=check_presence)
+        detail = result.detail
+        if warning:
+            detail = f"{detail}; {warning}".strip("; ")
+        append_history(
+            event=event,
+            status=result.status,
+            source=source,
+            duration=duration,
+            exit_code=exit_code,
+            label=decision.label,
+            detail=detail,
+        )
+        print(f"status={result.status} backend={result.backend} sound={sound_path}")
+        if detail:
+            print(f"detail={detail}")
+        return 0 if result.status != "error" else 1
+
+    spawn_detached(
+        event,
+        sound_path,
+        check_presence=check_presence,
+        source=source,
+        duration=duration,
+        exit_code=exit_code,
+        label=decision.label,
+        warning=warning,
+    )
+    return 0
+
+
+def _cmd_notify(args: argparse.Namespace) -> int:
+    config = load_config()
+    return _dispatch_notification(
+        args.event,
+        config,
+        duration=args.duration,
+        exit_code=args.exit_code,
+        source=args.source,
+        command=args.command or "",
+        label=args.label or "",
+        force=args.force,
+        from_shell_hook=args.from_shell_hook,
+        sync=args.sync,
+        check_presence=not args.ignore_presence,
+    )
+
+
+def _handle_agent_hook(agent: str, payload: dict[str, Any], config: dict[str, Any]) -> None:
+    event_name = str(
+        payload.get("hookEventName")
+        or payload.get("hook_event_name")
+        or payload.get("event")
+        or ""
+    ).strip()
+    session_id = str(
+        payload.get("conversationId")
+        or payload.get("conversation_id")
+        or payload.get("session_id")
+        or "default"
+    )
+    label = str(payload.get("lastUserInput") or payload.get("prompt") or agent).strip()[:80]
+
+    # Start-of-turn events: record timestamp to measure total response wait time
+    if event_name == "PreInvocation":
+        inv_num = payload.get("invocationNum", 0)
+        if inv_num in (0, "0", None):
+            record_agent_start(agent, session_id)
+        return
+
+    if event_name in ("UserPromptSubmit", "beforeSubmitPrompt", "SessionStart"):
+        if event_name != "SessionStart":
+            record_agent_start(agent, session_id)
+        return
+
+    # Attention / waiting-for-input events
+    if event_name in ("Notification",):
+        _dispatch_notification(
+            "agent_attention",
+            config,
+            source=agent,
+            label=str(payload.get("message") or label),
+            check_presence=True,
+        )
+        return
+
+    # Stop / turn-complete events
+    if event_name in ("Stop", "stop", "afterAgentResponse"):
+        reason = str(payload.get("terminationReason") or payload.get("stopReason") or "").upper()
+        if reason == "USER_CANCELED":
+            return
+        elapsed = consume_agent_elapsed(agent, session_id)
+        event_key = "agent_attention" if reason == "ERROR" else "agent_done"
+        _dispatch_notification(
+            event_key,
+            config,
+            duration=elapsed,
+            source=agent,
+            label=label,
+            check_presence=True,
+        )
+
+
+def _cmd_hook(args: argparse.Namespace) -> int:
+    # Hooks MUST fail open and always emit valid JSON `{}` with exit code 0.
+    try:
+        raw = sys.stdin.read()
+        payload = json.loads(raw) if raw.strip() else {}
+        if isinstance(payload, dict):
+            config = load_config()
+            _handle_agent_hook(args.agent, payload, config)
+    except Exception:
+        pass
+    sys.stdout.write("{}\n")
+    sys.stdout.flush()
+    return 0
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    cmd = list(args.cmd)
+    if cmd and cmd[0] == "--":
+        cmd = cmd[1:]
+    if not cmd:
+        print("wmu run: missing command", file=sys.stderr)
+        return 2
+
+    env = os.environ.copy()
+    env["WMU_ACTIVE"] = "1"
+
+    started = time.monotonic()
+    try:
+        proc = subprocess.run(cmd, env=env, check=False)
+        rc = proc.returncode
+    except FileNotFoundError:
+        print(f"wmu run: command not found: {cmd[0]}", file=sys.stderr)
+        rc = 127
+    except KeyboardInterrupt:
+        rc = 130
+    elapsed = round(time.monotonic() - started, 2)
+
+    if rc != 130:
+        event = "cmd_done" if rc == 0 else "cmd_failed"
+        config = load_config()
+        _dispatch_notification(
+            event,
+            config,
+            duration=elapsed,
+            exit_code=rc,
+            source="wmu_run",
+            command=" ".join(cmd),
+            check_presence=not args.ignore_presence,
+        )
+    return rc
+
+
+def _cmd_test(args: argparse.Namespace) -> int:
+    config = load_config()
+    return _dispatch_notification(
+        args.event,
+        config,
+        source="test",
+        label=f"manual test ({args.event})",
+        force=True,
+        sync=True,
+        check_presence=not args.ignore_presence,
+    )
+
+
+def _cmd_presence(args: argparse.Namespace) -> int:
+    config = load_config()
+    res = check_user_awake(config)
+    print(f"awake={res.awake} status={res.status} detail={res.detail}")
+    return 0
+
+
+def _cmd_mute(args: argparse.Namespace) -> int:
+    config = load_config()
+    config["enabled"] = False
+    save_config(config)
+    print("wmu muted.")
+    return 0
+
+
+def _cmd_unmute(args: argparse.Namespace) -> int:
+    config = load_config()
+    config["enabled"] = True
+    save_config(config)
+    print("wmu unmuted.")
+    return 0
+
+
+def _cmd_stop(args: argparse.Namespace) -> int:
+    stop_playback()
+    print("Stop signal sent.")
+    return 0
+
+
+def _cmd_config(args: argparse.Namespace) -> int:
+    config = load_config()
+    if args.set_kv:
+        if "=" not in args.set_kv:
+            print("Usage: wmu config --set key=value", file=sys.stderr)
+            return 2
+        key, raw_val = args.set_kv.split("=", 1)
+        try:
+            new_val = set_nested_value(config, key.strip(), raw_val.strip())
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        save_config(config)
+        print(f"Set {key.strip()} = {new_val!r}")
+        return 0
+
+    print(f"Config path: {get_config_path()}")
+    print(json.dumps(config, indent=2))
+    return 0
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    config = load_config()
+    env = detect_environment()
+    presence = config.get("presence", {})
+    print(f"wmu {__version__}")
+    print(f"Environment:      {env}")
+    print(f"Config:           {get_config_path()}")
+    print(f"Enabled:          {config.get('enabled', True)}")
+    print(f"Volume / Repeat:  {config.get('volume', 80)}% / {config.get('repeat', 1)}x")
+    print(f"Agent wait min:   {config.get('agent_wait_threshold', 10.0)}s")
+    print(f"Command min:      {config.get('cmd_threshold', 10.0)}s ({config.get('cmd_filter_mode', 'all')})")
+    print(f"Presence mode:    {presence.get('mode', 'cursor')} (jitter <= {presence.get('jitter_px', 3)}px)")
+    print("Sounds:")
+    for ev in VALID_EVENTS:
+        path, warning = resolve_sound_path(ev, config)
+        enabled = config.get("events", {}).get(ev, {}).get("enabled", True)
+        state = "on" if enabled else "off"
+        warn_suffix = f" [WARNING: {warning}]" if warning else ""
+        print(f"  {ev:<16} [{state}] {path}{warn_suffix}")
+
+    history = load_history(limit=5)
+    if history:
+        print("Recent events:")
+        for item in history:
+            dur = f" {item['duration']}s" if item.get("duration") is not None else ""
+            print(f"  {item.get('timestamp')}  {item.get('event'):<15} {item.get('status')}{dur}  {item.get('label', '')}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="wmu", description="Wake Me Up — Windows & WSL2 notification chimes.")
+    parser.add_argument("--version", action="version", version=f"wmu {__version__}")
+    sub = parser.add_subparsers(dest="subcommand", required=True)
+
+    p_notify = sub.add_parser("notify", help="Evaluate filters and trigger a chime.")
+    p_notify.add_argument("--event", required=True, choices=VALID_EVENTS)
+    p_notify.add_argument("--duration", type=float, default=None)
+    p_notify.add_argument("--exit-code", type=int, default=None)
+    p_notify.add_argument("--source", default="cli")
+    p_notify.add_argument("--command", default="")
+    p_notify.add_argument("--label", default="")
+    p_notify.add_argument("--force", action="store_true")
+    p_notify.add_argument("--from-shell-hook", action="store_true")
+    p_notify.add_argument("--sync", action="store_true")
+    p_notify.add_argument("--ignore-presence", action="store_true")
+    p_notify.set_defaults(func=_cmd_notify)
+
+    p_hook = sub.add_parser("hook", help="Handle IDE agent lifecycle hook JSON from stdin.")
+    p_hook.add_argument("--agent", default="generic")
+    p_hook.set_defaults(func=_cmd_hook)
+
+    p_run = sub.add_parser("run", help="Run a command and notify on finish/failure.")
+    p_run.add_argument("--ignore-presence", action="store_true")
+    p_run.add_argument("cmd", nargs=argparse.REMAINDER)
+    p_run.set_defaults(func=_cmd_run)
+
+    p_test = sub.add_parser("test", help="Play a chime immediately to verify audio.")
+    p_test.add_argument("event", nargs="?", default="agent_done", choices=VALID_EVENTS)
+    p_test.add_argument("--ignore-presence", action="store_true")
+    p_test.set_defaults(func=_cmd_test)
+
+    p_presence = sub.add_parser("presence", help="Test cursor/idle detection right now.")
+    p_presence.set_defaults(func=_cmd_presence)
+
+    p_status = sub.add_parser("status", help="Show environment, config, sounds, and history.")
+    p_status.set_defaults(func=_cmd_status)
+
+    p_mute = sub.add_parser("mute", help="Mute all notifications.")
+    p_mute.set_defaults(func=_cmd_mute)
+
+    p_unmute = sub.add_parser("unmute", help="Resume notifications.")
+    p_unmute.set_defaults(func=_cmd_unmute)
+
+    p_stop = sub.add_parser("stop", help="Stop an active repeating alarm loop.")
+    p_stop.set_defaults(func=_cmd_stop)
+
+    p_cfg = sub.add_parser("config", help="Show or update config values.")
+    p_cfg.add_argument("--set", dest="set_kv", default=None, help="Set a dotted key: key=value")
+    p_cfg.set_defaults(func=_cmd_config)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
