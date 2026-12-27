@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from wmu import cli, events
+from wmu import audio, cli, events
 
 
 class TestCLI(unittest.TestCase):
@@ -113,6 +113,32 @@ class TestCLI(unittest.TestCase):
         self.assertEqual(cli.main(["mute"]), 0)
         self.assertEqual(cli.main(["unmute"]), 0)
         self.assertEqual(cli.main(["config", "--set", "agent_wait_threshold=12"]), 0)
+
+    def test_terminal_notify_waits_10s_before_mouse_check(self) -> None:
+        with mock.patch.object(cli, "spawn_detached") as spawn:
+            rc = cli.main(
+                [
+                    "notify",
+                    "--event",
+                    "cmd_done",
+                    "--duration",
+                    "12",
+                    "--command",
+                    "npm install",
+                    "--source",
+                    "bash",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        spawn.assert_called_once()
+        self.assertEqual(spawn.call_args.kwargs["delay_seconds"], 10.0)
+        self.assertTrue(spawn.call_args.kwargs["check_presence"])
+
+    def test_manual_test_plays_immediately(self) -> None:
+        with mock.patch.object(cli, "play_sync", return_value=audio.PlayResult("played", "test", "")) as play:
+            rc = cli.main(["test", "agent_done", "--ignore-presence"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(play.call_args.kwargs["delay_seconds"], 0.0)
 
     def test_wmu_run_preserves_exit_code_and_sets_wmu_active(self) -> None:
         with mock.patch.object(cli, "spawn_detached") as spawn:

@@ -46,6 +46,21 @@ from wmu.integrations.shells import (
 from wmu.presence import check_user_awake
 
 
+def _post_reply_delay(event: str, config: dict[str, Any], requested: float, *, source: str) -> float:
+    """Seconds to wait after a reply or terminal command before checking the mouse.
+
+    Manual `wmu test` stays immediate. Every other completion waits, then plays
+    only if the mouse is inactive.
+    """
+    if source == "test" or requested > 0:
+        return max(0.0, requested)
+    if event in ("cmd_done", "cmd_failed"):
+        return max(0.0, float(config.get("agent_after_reply_delay", 10.0) or 0.0))
+    if event == "agent_done" and str(config.get("agent_trigger_mode", "delay_after_reply")) == "delay_after_reply":
+        return max(0.0, float(config.get("agent_after_reply_delay", 10.0) or 0.0))
+    return 0.0
+
+
 def _dispatch_notification(
     event: str,
     config: dict[str, Any],
@@ -73,6 +88,8 @@ def _dispatch_notification(
         force=force,
         from_shell_hook=from_shell_hook,
     )
+    delay_seconds = _post_reply_delay(event, config, delay_seconds, source=source)
+
     if not decision.should_notify:
         append_history(
             event=event,
@@ -426,7 +443,10 @@ def _cmd_status(args: argparse.Namespace) -> int:
         print(f"Agent trigger:    {agent_mode} (wait {config.get('agent_after_reply_delay', 10.0)}s after reply)")
     else:
         print(f"Agent trigger:    {agent_mode} (min {config.get('agent_wait_threshold', 10.0)}s)")
-    print(f"Command min:      {config.get('cmd_threshold', 10.0)}s ({config.get('cmd_filter_mode', 'all')})")
+    print(
+        f"Command min:      {config.get('cmd_threshold', 10.0)}s ({config.get('cmd_filter_mode', 'all')}); "
+        f"then wait {config.get('agent_after_reply_delay', 10.0)}s and chime if the mouse is idle"
+    )
     print(f"Presence mode:    {presence.get('mode', 'cursor')} (jitter <= {presence.get('jitter_px', 3)}px)")
     print("Sounds:")
     for ev in VALID_EVENTS:

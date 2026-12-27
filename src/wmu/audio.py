@@ -84,35 +84,21 @@ def build_ps_play_script(
     lines.append(f"$vol = {vol:.2f}")
 
     if delay_ms > 0:
-        p_mode = str((presence_cfg or {}).get("mode", "cursor")).lower() if presence_cfg else "always"
-        jitter_px = max(0, int((presence_cfg or {}).get("jitter_px", 3)))
-        idle_seconds = max(0.5, float((presence_cfg or {}).get("idle_seconds", 10.0)))
-        if p_mode == "cursor":
-            lines.append("try { Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop; $startPos = [System.Windows.Forms.Cursor]::Position } catch { $startPos = $null }")
-        elif p_mode == "input":
-            lines.append(build_ps_presence_snippet(presence_cfg or {}))
+        # Wait out the full post-reply delay before any presence decision or playback.
         lines.append("$waited = 0")
         lines.append("while ($waited -lt $delayMs) {")
         lines.append("  if ($stopFlag -and (Test-Path -LiteralPath $stopFlag)) { Write-Output 'WMU_STATUS:stopped'; exit 0 }")
         lines.append("  if ($turnFile -and $expectedTurn -and (Test-Path -LiteralPath $turnFile)) {")
         lines.append("    try { $curTok = (Get-Content -LiteralPath $turnFile -Raw).Trim(); if ($curTok -and $curTok -ne $expectedTurn) { Write-Output 'WMU_STATUS:suppressed:new_prompt'; exit 0 } } catch {}")
         lines.append("  }")
-        if p_mode == "cursor":
-            lines.append("  if ($startPos -ne $null) {")
-            lines.append("    try {")
-            lines.append("      $curPos = [System.Windows.Forms.Cursor]::Position")
-            lines.append("      $dx = $curPos.X - $startPos.X; $dy = $curPos.Y - $startPos.Y")
-            lines.append("      $dist = [Math]::Sqrt(($dx * $dx) + ($dy * $dy))")
-            lines.append(f"      if ($dist -gt {jitter_px}) {{ Write-Output ('WMU_STATUS:suppressed:cursor_moving:' + [Math]::Round($dist, 1) + 'px'); exit 0 }}")
-            lines.append("    } catch {}")
-            lines.append("  }")
-        elif p_mode == "input":
-            lines.append(f"  try {{ if ([WmuIdle]::IdleSeconds() -lt {idle_seconds:.2f}) {{ Write-Output 'WMU_STATUS:suppressed:input_active'; exit 0 }} }} catch {{}}")
         lines.append("  $step = [Math]::Min(500, $delayMs - $waited)")
+        lines.append("  if ($step -lt 1) { break }")
         lines.append("  Start-Sleep -Milliseconds $step")
         lines.append("  $waited += $step")
         lines.append("}")
-    elif presence_cfg:
+
+    # Mouse/input check runs only after the wait, so a chime never starts with the reply.
+    if presence_cfg:
         snippet = build_ps_presence_snippet(presence_cfg)
         if snippet:
             lines.append(snippet)
@@ -184,29 +170,14 @@ def _parse_ps_output(stdout: str, returncode: int, stderr: str) -> PlayResult:
 
 def _wait_delay_windows_native(
     delay_seconds: float,
-    config: dict[str, Any],
     *,
-    check_presence: bool,
     stop_flag: Path,
     turn_token: str,
 ) -> PlayResult | None:
-    """Wait delay_seconds on native Windows, cancelling on stop/new prompt/cursor move."""
+    """Wait delay_seconds on native Windows, cancelling only for stop or a new prompt."""
     from wmu.config import get_agent_turn_path
-    from wmu.presence import _win_get_cursor_pos, _win_get_idle_seconds, cursor_delta
 
-    presence_cfg = config.get("presence", {}) if check_presence else {"mode": "always"}
-    mode = str(presence_cfg.get("mode", "cursor")).lower()
-    jitter_px = max(0, int(presence_cfg.get("jitter_px", 3)))
-    idle_threshold = max(0.5, float(presence_cfg.get("idle_seconds", 10.0)))
     turn_path = get_agent_turn_path()
-
-    start_pos: tuple[int, int] | None = None
-    if mode == "cursor":
-        try:
-            start_pos = _win_get_cursor_pos()
-        except Exception:
-            start_pos = None
-
     waited = 0.0
     while waited < delay_seconds:
         if stop_flag.exists():
@@ -218,20 +189,9 @@ def _wait_delay_windows_native(
                     return PlayResult("suppressed", "win_ctypes", "new_prompt")
             except OSError:
                 pass
-        if mode == "cursor" and start_pos is not None:
-            try:
-                dist = cursor_delta(start_pos, _win_get_cursor_pos())
-                if dist > jitter_px:
-                    return PlayResult("suppressed", "win_ctypes", f"cursor_moving:{dist:.1f}px")
-            except Exception:
-                pass
-        elif mode == "input":
-            try:
-                if _win_get_idle_seconds() < idle_threshold:
-                    return PlayResult("suppressed", "win_ctypes", "input_active")
-            except Exception:
-                pass
         step = min(0.5, delay_seconds - waited)
+        if step <= 0:
+            break
         time.sleep(step)
         waited += step
     return None
@@ -249,14 +209,12 @@ def _play_windows_native(
     if delay_seconds > 0:
         early = _wait_delay_windows_native(
             delay_seconds,
-            config,
-            check_presence=check_presence,
             stop_flag=stop_flag,
             turn_token=turn_token,
         )
         if early is not None:
             return early
-    elif check_presence:
+    if check_presence:
         presence = check_user_awake(config)
         if presence.awake:
             return PlayResult("suppressed", "win_ctypes", f"{presence.status}:{presence.detail}")
@@ -287,6 +245,8 @@ def _play_windows_native(
     # PowerShell MediaPlayer path for .mp3/.ogg or custom volume
     ps = shutil.which("powershell.exe") or shutil.which("powershell")
     if not ps:
+        if delay_seconds > 0:
+            time.sleep(delay_seconds)
         sys.stdout.write("\a")
         sys.stdout.flush()
         return PlayResult("played", "bell", "powershell not found; used terminal bell")
@@ -321,6 +281,8 @@ def _play_wsl_bridge(
 
     ps = shutil.which("powershell.exe")
     if not ps:
+        if delay_seconds > 0:
+            time.sleep(delay_seconds)
         sys.stdout.write("\a")
         sys.stdout.flush()
         return PlayResult("played", "bell", "powershell.exe not found; used terminal bell")
@@ -383,6 +345,8 @@ def play_sync(
                 delay_seconds=delay_seconds,
                 turn_token=turn_token,
             )
+        if delay_seconds > 0:
+            time.sleep(delay_seconds)
         sys.stdout.write("\a")
         sys.stdout.flush()
         return PlayResult("played", "bell", "non-Windows/WSL environment; used terminal bell")
