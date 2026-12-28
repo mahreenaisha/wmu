@@ -8,9 +8,25 @@ A lightweight **Python CLI** tool for **Windows and WSL2** that plays customizab
 
 Zero third-party runtime dependencies — uses only the Python standard library and native Windows audio/cursor APIs (with a single-process WSL2 -> Windows bridge).
 
+## Install
+
+People do not need to clone the repo by hand. This downloads wmu, installs it, and opens the setup menu:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/mahreenaisha/wmu/main/scripts/install.sh | bash
+```
+
+Add `--yes` to install every detected target without the menu:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/mahreenaisha/wmu/main/scripts/install.sh | bash -s -- --yes
+```
+
+Turn the chimes off with `wmu off`, and back on with `wmu on`. That sticks until you switch it again. New terminal tabs and Cursor pick up the hooks on their own after setup. Restart Cursor, and open a new terminal tab, once.
+
 ## Quickstart
 
-From a fresh clone, one command installs wmu and detects this machine:
+From a checkout you already have, the same installer is:
 
 ```bash
 python3 scripts/setup.py
@@ -36,7 +52,7 @@ wmu run npm install
 | `wmu test [event]` | Play a chime immediately (`--ignore-presence`, `--sync`) |
 | `wmu presence` | Test cursor-movement / idle detection right now |
 | `wmu status` | Show runtime environment, settings, sound files, and recent history |
-| `wmu mute` / `wmu unmute` | Pause or resume notifications |
+| `wmu off` / `wmu on` | Turn chimes off or back on (`mute` and `unmute` do the same) |
 | `wmu stop` | Stop an active repeating alarm loop |
 | `wmu setup` | Detect this machine and install hooks. In a terminal, pick targets or press Enter for everything detected (`--yes`, `--choose`, `--list`, `--agent`, `--shell`) |
 | `wmu uninstall` | Remove `wmu` hooks while preserving unrelated settings |

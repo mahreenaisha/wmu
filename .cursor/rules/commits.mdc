@@ -1,0 +1,20 @@
+---
+description: Commit repo work with Conventional Commits
+alwaysApply: true
+---
+
+# Commits in this repo
+
+When you change files in this repository, create a git commit before you finish the task. Do not push unless the user asks.
+
+Use Conventional Commits:
+
+- `feat(scope): imperative summary`
+- `fix(scope): imperative summary`
+- `docs(scope): imperative summary`
+- `test(scope): imperative summary`
+- `chore(scope): imperative summary`
+
+The subject says why the change exists. Keep it to one line. A body is optional and wraps at 72 characters.
+
+Split unrelated changes into separate commits. Do not commit secrets, `.env` files, or credentials.
