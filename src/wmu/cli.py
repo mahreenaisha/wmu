@@ -25,6 +25,7 @@ from wmu.events import (
     append_history,
     consume_agent_elapsed,
     detect_environment,
+    bump_agent_turn_token,
     evaluate_event,
     get_current_agent_turn_token,
     load_history,
@@ -76,6 +77,7 @@ def _dispatch_notification(
     check_presence: bool = True,
     delay_seconds: float = 0.0,
     turn_token: str = "",
+    mark_cooldown: bool = True,
 ) -> int:
     decision = evaluate_event(
         event,
@@ -102,7 +104,8 @@ def _dispatch_notification(
         return 0
 
     sound_path, warning = resolve_sound_path(event, config)
-    mark_notified(event)
+    if mark_cooldown:
+        mark_notified(event)
 
     if sync:
         result = play_sync(
@@ -206,6 +209,30 @@ def _handle_agent_hook(agent: str, payload: dict[str, Any], config: dict[str, An
             label=str(payload.get("message") or label),
             check_presence=True,
         )
+        return
+
+    # Cursor has no "approval card is showing" hook. A shell or MCP call is the
+    # moment that card usually appears. Start the same post-reply countdown, and
+    # cancel it if the call finishes before the wait is over.
+    if event_name in ("beforeShellExecution", "beforeMCPExecution"):
+        if not get_current_agent_turn_token():
+            bump_agent_turn_token()
+        delay_seconds = max(0.0, float(config.get("agent_after_reply_delay", 10.0) or 0.0))
+        tool_label = str(payload.get("command") or payload.get("tool_name") or "needs you").strip()[:80]
+        _dispatch_notification(
+            "agent_attention",
+            config,
+            source=agent,
+            label=tool_label or "needs you",
+            check_presence=True,
+            delay_seconds=delay_seconds,
+            turn_token=get_current_agent_turn_token(),
+            mark_cooldown=False,
+        )
+        return
+
+    if event_name in ("afterShellExecution", "afterMCPExecution"):
+        bump_agent_turn_token()
         return
 
     # Stop / turn-complete events

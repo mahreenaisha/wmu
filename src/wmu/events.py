@@ -89,6 +89,18 @@ def get_current_agent_turn_token() -> str:
         return ""
 
 
+def bump_agent_turn_token() -> str:
+    """Change the turn token so a countdown started under the old token is cancelled."""
+    token = f"{time.time():.6f}"
+    try:
+        turn_path = get_agent_turn_path()
+        turn_path.parent.mkdir(parents=True, exist_ok=True)
+        turn_path.write_text(f"{token}\n", encoding="utf-8")
+    except OSError:
+        return ""
+    return token
+
+
 def consume_agent_elapsed(
     source: str,
     session_id: str,

@@ -244,7 +244,7 @@ def _cursor_status() -> IntegrationStatus:
     hooks = data.get("hooks", {}) if isinstance(data, dict) else {}
     installed = isinstance(hooks, dict) and any(
         any(_entry_is_wmu(e) for e in hooks.get(k, []))
-        for k in ("beforeSubmitPrompt", "stop")
+        for k in CURSOR_HOOKS
         if isinstance(hooks.get(k), list)
     )
     return IntegrationStatus("agent", "cursor", "Cursor", path, detected, installed)
@@ -263,14 +263,14 @@ def _cursor_install() -> IntegrationResult:
         data["hooks"] = hooks
     cmd = _command_for_path(path, "cursor")
     entry = {"command": cmd}
-    for key in ("beforeSubmitPrompt", "stop"):
+    for key in CURSOR_HOOKS:
         hooks[key] = _merge_hook_list(hooks.get(key), entry)
     atomic_write_json(path, data)
     return IntegrationResult("cursor", True, "installed", path, backup, f"hook cmd: {cmd}")
 
 
 def _cursor_uninstall() -> IntegrationResult:
-    return _grouped_json_hooks_uninstall("cursor", ".cursor", ".cursor/hooks.json", ("beforeSubmitPrompt", "stop"))
+    return _grouped_json_hooks_uninstall("cursor", ".cursor", ".cursor/hooks.json", CURSOR_HOOKS)
 
 
 def _codex_path() -> Path:
@@ -328,6 +328,14 @@ def _codex_uninstall() -> IntegrationResult:
 
 
 AGENT_NAMES = ("antigravity", "claude_code", "cursor", "codex", "gemini_cli")
+CURSOR_HOOKS = (
+    "beforeSubmitPrompt",
+    "stop",
+    "beforeShellExecution",
+    "afterShellExecution",
+    "beforeMCPExecution",
+    "afterMCPExecution",
+)
 
 
 def get_agent_statuses(*, workspace: Path | None = None) -> list[IntegrationStatus]:

@@ -102,6 +102,31 @@ class TestCLI(unittest.TestCase):
         self.assertEqual(out.getvalue().strip(), "{}")
         spawn.assert_not_called()
 
+    def test_cursor_shell_approval_waits_then_cancels_if_the_call_finishes(self) -> None:
+        start = json.dumps({"hook_event_name": "beforeShellExecution", "command": "git push"})
+        out = io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO(start)), mock.patch("sys.stdout", out), mock.patch.object(
+            cli, "spawn_detached"
+        ) as spawn:
+            rc = cli.main(["hook", "--agent", "cursor"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out.getvalue().strip(), "{}")
+        spawn.assert_called_once()
+        self.assertEqual(spawn.call_args.args[0], "agent_attention")
+        self.assertEqual(spawn.call_args.kwargs["delay_seconds"], 10.0)
+        token = spawn.call_args.kwargs["turn_token"]
+        self.assertTrue(token)
+
+        done = json.dumps({"hook_event_name": "afterShellExecution", "command": "git push"})
+        out = io.StringIO()
+        with mock.patch("sys.stdin", io.StringIO(done)), mock.patch("sys.stdout", out), mock.patch.object(
+            cli, "spawn_detached"
+        ) as spawn:
+            rc = cli.main(["hook", "--agent", "cursor"])
+        self.assertEqual(rc, 0)
+        spawn.assert_not_called()
+        self.assertNotEqual(events.get_current_agent_turn_token(), token)
+
     def test_hook_fails_open_on_malformed_json(self) -> None:
         out = io.StringIO()
         with mock.patch("sys.stdin", io.StringIO("{broken")), mock.patch("sys.stdout", out):
