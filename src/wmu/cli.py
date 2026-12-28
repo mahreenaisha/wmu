@@ -14,11 +14,17 @@ from typing import Any
 from wmu import __version__
 from wmu.audio import play_sync, spawn_detached, stop_playback
 from wmu.config import (
+    ACTIVITY_LABELS,
+    CHIME_CHOICES,
     VALID_EVENTS,
+    activity_chime_label,
+    chime_label,
+    get_builtin_sounds_dir,
     get_config_path,
     load_config,
     resolve_sound_path,
     save_config,
+    set_event_chimes,
     set_nested_value,
 )
 from wmu.events import (
@@ -581,6 +587,109 @@ def _cmd_uninstall(args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_chime_menu(config: dict[str, Any]) -> None:
+    print("wmu chime")
+    print()
+    width = max(len(label) for _event, label in ACTIVITY_LABELS)
+    for index, (event, label) in enumerate(ACTIVITY_LABELS, start=1):
+        print(f"  {index}. {label:<{width}}  {activity_chime_label(config, event)}")
+    print()
+    print("Type an activity number, or all.")
+    print("q cancels.")
+
+
+def _preview_chime(config: dict[str, Any], filename: str) -> None:
+    play_sync(
+        get_builtin_sounds_dir() / filename,
+        config,
+        check_presence=False,
+        delay_seconds=0.0,
+    )
+
+
+def _choose_chime(config: dict[str, Any], *, force_all: bool) -> tuple[str, bool] | None:
+    """Hear chimes and return (filename, apply_to_all). None goes back."""
+    print()
+    for index, (label, _filename) in enumerate(CHIME_CHOICES, start=1):
+        print(f"  {index}. {label}")
+    print()
+    print("Type a number to hear it.")
+    if force_all:
+        print("Press Enter to use the last one you heard for every activity. q goes back.")
+    else:
+        print("Press Enter to use the last one for this activity. all uses it for every activity. q goes back.")
+    heard: str | None = None
+    while True:
+        try:
+            raw = input("\nChime: ")
+        except EOFError:
+            print()
+            return None
+        text = raw.strip().lower()
+        if text in {"q", "quit", "cancel"}:
+            return None
+        if text in {"", "y", "yes"}:
+            if heard is None:
+                print("Hear a chime first by typing its number.")
+                continue
+            return heard, force_all
+        if text in {"all", "a"}:
+            if heard is None:
+                print("Hear a chime first by typing its number.")
+                continue
+            return heard, True
+        if text.isdigit():
+            number = int(text)
+            if number < 1 or number > len(CHIME_CHOICES):
+                print("Not a chime number.")
+                continue
+            label, filename = CHIME_CHOICES[number - 1]
+            heard = filename
+            _preview_chime(config, filename)
+            print(f"Heard {label}.")
+            continue
+        print("Type a chime number, Enter, all, or q.")
+
+
+def _cmd_chime(args: argparse.Namespace) -> int:
+    del args
+    if not sys.stdin.isatty():
+        _print_chime_menu(load_config())
+        return 0
+    while True:
+        config = load_config()
+        _print_chime_menu(config)
+        try:
+            raw = input("\nActivity: ")
+        except EOFError:
+            print()
+            return 0
+        text = raw.strip().lower()
+        if text in {"q", "quit", "cancel"}:
+            print("Cancelled.")
+            return 0
+        force_all = text in {"all", "a"}
+        if force_all:
+            events = [event for event, _label in ACTIVITY_LABELS]
+            target = "every activity"
+        elif text.isdigit() and 1 <= int(text) <= len(ACTIVITY_LABELS):
+            events = [ACTIVITY_LABELS[int(text) - 1][0]]
+            target = ACTIVITY_LABELS[int(text) - 1][1]
+        else:
+            print("Type an activity number, all, or q.")
+            continue
+        picked = _choose_chime(config, force_all=force_all)
+        if picked is None:
+            continue
+        filename, apply_all = picked
+        if apply_all:
+            events = [event for event, _label in ACTIVITY_LABELS]
+            target = "every activity"
+        set_event_chimes(config, events, filename)
+        save_config(config)
+        print(f"Using {chime_label(filename)} for {target}.")
+
+
 def _cmd_status(args: argparse.Namespace) -> int:
     config = load_config()
     env = detect_environment()
@@ -671,6 +780,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_on = sub.add_parser("on", help="Turn wmu on.")
     p_on.set_defaults(func=_cmd_unmute)
+
+    p_chime = sub.add_parser("chime", help="Pick the chime for each activity.")
+    p_chime.set_defaults(func=_cmd_chime)
 
     p_stop = sub.add_parser("stop", help="Stop an active repeating alarm loop.")
     p_stop.set_defaults(func=_cmd_stop)

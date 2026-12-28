@@ -12,6 +12,20 @@ from typing import Any
 
 BUILTIN_PREFIX = "builtin:"
 VALID_EVENTS = ("agent_done", "agent_attention", "cmd_done", "cmd_failed")
+# (display name, bundled filename). The menu plays these so a person can pick by ear.
+CHIME_CHOICES: tuple[tuple[str, str], ...] = (
+    ("Rising bell", "agent_done.wav"),
+    ("Double ping", "agent_attention.wav"),
+    ("Two notes", "cmd_done.wav"),
+    ("Low tone", "cmd_failed.wav"),
+)
+# (event key, display name). "Needs you" covers an approval card and a command waiting at a prompt.
+ACTIVITY_LABELS: tuple[tuple[str, str], ...] = (
+    ("agent_done", "IDE finished a reply"),
+    ("agent_attention", "Needs you"),
+    ("cmd_done", "Command finished"),
+    ("cmd_failed", "Command failed"),
+)
 VALID_PRESENCE_MODES = ("cursor", "input", "always")
 VALID_CMD_FILTER_MODES = ("all", "install_only")
 
@@ -224,6 +238,36 @@ def set_nested_value(config: dict[str, Any], dotted_key: str, raw_value: str) ->
         target = target[part]
     target[parts[-1]] = parsed
     return parsed
+
+
+def chime_label(spec: str) -> str:
+    """Return the display name for a bundled chime spec or filename."""
+    name = spec[len(BUILTIN_PREFIX) :] if spec.startswith(BUILTIN_PREFIX) else spec
+    filename = Path(name).name
+    for label, bundled in CHIME_CHOICES:
+        if bundled == filename:
+            return label
+    return filename or spec
+
+
+def activity_chime_label(config: dict[str, Any], event: str) -> str:
+    spec = str(config.get("events", {}).get(event, {}).get("sound") or f"{BUILTIN_PREFIX}{event}.wav")
+    return chime_label(spec)
+
+
+def set_event_chimes(config: dict[str, Any], events: list[str], filename: str) -> None:
+    """Point each event at a bundled chime, keeping its other settings."""
+    known = {event for event, _label in ACTIVITY_LABELS}
+    spec = f"{BUILTIN_PREFIX}{filename}"
+    stored = config.setdefault("events", {})
+    for event in events:
+        if event not in known:
+            raise ValueError(f"Unknown activity: {event}")
+        slot = stored.get(event)
+        if not isinstance(slot, dict):
+            slot = {}
+            stored[event] = slot
+        slot["sound"] = spec
 
 
 def list_builtin_sounds() -> list[str]:

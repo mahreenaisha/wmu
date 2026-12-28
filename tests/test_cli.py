@@ -190,6 +190,35 @@ class TestCLI(unittest.TestCase):
         with self.assertRaises(ValueError):
             cli._parse_setup_choice("9", rows)
 
+    def test_chime_sets_one_activity(self) -> None:
+        with mock.patch("sys.stdin.isatty", return_value=True), mock.patch(
+            "builtins.input", side_effect=["1", "2", "", "q"]
+        ), mock.patch.object(cli, "play_sync"):
+            rc = cli.main(["chime"])
+        self.assertEqual(rc, 0)
+        cfg = cli.load_config()
+        self.assertEqual(cfg["events"]["agent_done"]["sound"], "builtin:agent_attention.wav")
+        self.assertEqual(cfg["events"]["cmd_done"]["sound"], "builtin:cmd_done.wav")
+
+    def test_chime_apply_to_all_uses_the_heard_sound(self) -> None:
+        with mock.patch("sys.stdin.isatty", return_value=True), mock.patch(
+            "builtins.input", side_effect=["3", "2", "all", "q"]
+        ), mock.patch.object(cli, "play_sync"):
+            rc = cli.main(["chime"])
+        self.assertEqual(rc, 0)
+        cfg = cli.load_config()
+        for event in ("agent_done", "agent_attention", "cmd_done", "cmd_failed"):
+            self.assertEqual(cfg["events"][event]["sound"], "builtin:agent_attention.wav")
+
+    def test_chime_without_a_tty_does_not_prompt(self) -> None:
+        out = io.StringIO()
+        with mock.patch("sys.stdin.isatty", return_value=False), mock.patch("sys.stdout", out), mock.patch(
+            "builtins.input", side_effect=AssertionError("should not prompt")
+        ):
+            rc = cli.main(["chime"])
+        self.assertEqual(rc, 0)
+        self.assertIn("Needs you", out.getvalue())
+
     def test_manual_test_plays_immediately(self) -> None:
         with mock.patch.object(cli, "play_sync", return_value=audio.PlayResult("played", "test", "")) as play:
             rc = cli.main(["test", "agent_done", "--ignore-presence"])
