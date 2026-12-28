@@ -360,6 +360,78 @@ def _print_integration_statuses(workspace: Path | None = None) -> None:
         print(f"  [{item.kind:<5}] {item.name:<12} {badge:<10} {item.target_path}{note}")
 
 
+def _parse_setup_choice(
+    raw: str,
+    rows: list[tuple[str, Any]],
+) -> tuple[list[str], list[str]] | None:
+    """Turn a setup prompt answer into agent and shell names.
+
+    Empty input installs detected targets. ``all`` installs every listed target.
+    ``q`` cancels. A list of numbers installs those rows.
+    """
+    text = raw.strip().lower()
+    if text in {"q", "quit", "n", "no", "cancel"}:
+        return None
+
+    if text in {"", "y", "yes", "detected"}:
+        chosen = [item for item in rows if item[1].detected]
+    elif text == "all":
+        chosen = list(rows)
+    else:
+        chosen = []
+        seen: set[int] = set()
+        for part in text.replace(",", " ").split():
+            if not part.isdigit():
+                raise ValueError(f"Not a target number: {part}")
+            number = int(part)
+            if number < 1 or number > len(rows) or number in seen:
+                raise ValueError(f"Target number out of range: {number}")
+            seen.add(number)
+            chosen.append(rows[number - 1])
+
+    agents = [item.name for kind, item in chosen if kind == "agent"]
+    shells = [item.name for kind, item in chosen if kind == "shell"]
+    return agents, shells
+
+
+def _print_setup_menu(rows: list[tuple[str, Any]]) -> None:
+    env = detect_environment()
+    print(f"wmu setup — environment: {env}")
+    print("Detected targets are marked. Press Enter to install those.")
+    print("Type numbers to choose (for example: 1 3), 'all' for every target, or 'q' to cancel.")
+    print()
+    for index, (kind, item) in enumerate(rows, start=1):
+        if item.installed:
+            state = "installed"
+        elif item.detected:
+            state = "detected"
+        else:
+            state = "not found"
+        note = f" — {item.note}" if item.note else ""
+        print(f"  {index:>2}. [{kind:<5}] {item.label:<32} {state}{note}")
+        print(f"      {item.target_path}")
+
+
+def _choose_targets(
+    agent_statuses: list[Any],
+    shell_statuses: list[Any],
+) -> tuple[list[str], list[str]] | None:
+    rows: list[tuple[str, Any]] = [("agent", item) for item in agent_statuses] + [
+        ("shell", item) for item in shell_statuses
+    ]
+    if not rows:
+        return [], []
+    _print_setup_menu(rows)
+    try:
+        raw = input("\nInstall: ")
+    except EOFError:
+        print()
+        return [item.name for item in agent_statuses if item.detected], [
+            item.name for item in shell_statuses if item.detected
+        ]
+    return _parse_setup_choice(raw, rows)
+
+
 def _cmd_setup(args: argparse.Namespace) -> int:
     workspace = Path(args.workspace).resolve() if args.workspace else None
     if args.list_only:
@@ -368,12 +440,35 @@ def _cmd_setup(args: argparse.Namespace) -> int:
 
     selected_agents = list(args.agent or [])
     selected_shells = list(args.shell or [])
+    explicit = bool(selected_agents or selected_shells)
 
-    if not selected_agents and not selected_shells:
+    if not explicit:
         agent_statuses = get_agent_statuses(workspace=workspace)
         shell_statuses = get_shell_statuses()
-        selected_agents = [s.name for s in agent_statuses if args.all_targets or s.detected]
-        selected_shells = [s.name for s in shell_statuses if args.all_targets or s.detected]
+        interactive = bool(args.choose) or (
+            not args.yes
+            and not args.all_targets
+            and sys.stdin.isatty()
+            and sys.stdout.isatty()
+        )
+        if interactive and not sys.stdin.isatty():
+            print("setup --choose needs an interactive terminal. Pass --agent / --shell, or --yes.")
+            return 2
+        if interactive:
+            try:
+                chosen = _choose_targets(agent_statuses, shell_statuses)
+            except ValueError as exc:
+                print(str(exc), file=sys.stderr)
+                return 2
+            if chosen is None:
+                print("Cancelled.")
+                return 0
+            selected_agents, selected_shells = chosen
+        else:
+            if not sys.stdin.isatty():
+                print("Installing detected targets. Run `wmu setup` in a terminal to choose, or pass --yes.")
+            selected_agents = [item.name for item in agent_statuses if args.all_targets or item.detected]
+            selected_shells = [item.name for item in shell_statuses if args.all_targets or item.detected]
 
     if not selected_agents and not selected_shells:
         print("No supported IDE agents or shells detected. Use --agent / --shell to target one explicitly.")
@@ -523,6 +618,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_setup.add_argument("--agent", action="append", choices=AGENT_NAMES, help="Install specific IDE agent hook(s).")
     p_setup.add_argument("--shell", action="append", choices=SHELL_NAMES, help="Install specific shell hook(s).")
     p_setup.add_argument("--all", dest="all_targets", action="store_true", help="Install even if not auto-detected.")
+    p_setup.add_argument("--yes", action="store_true", help="Install every detected target without prompting.")
+    p_setup.add_argument("--choose", action="store_true", help="Show a menu and install only the targets you pick.")
     p_setup.add_argument("--workspace", default=None, help="Install Antigravity hook into <workspace>/.agents/hooks.json.")
     p_setup.add_argument("--dry-run", action="store_true", help="Show what would be installed without writing files.")
     p_setup.set_defaults(func=_cmd_setup)

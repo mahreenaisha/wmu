@@ -179,6 +179,20 @@ class TestIntegrations(unittest.TestCase):
             self.assertNotIn("wmu-notifier", json.loads(wsl_hooks.read_text(encoding="utf-8")))
             self.assertNotIn("wmu-notifier", json.loads(win_hooks.read_text(encoding="utf-8")))
 
+    def test_powershell_installs_every_windows_terminal_profile(self) -> None:
+        first = self.home / "Documents" / "PowerShell" / "Microsoft.PowerShell_profile.ps1"
+        second = self.home / "Documents" / "WindowsPowerShell" / "Microsoft.PowerShell_profile.ps1"
+        with mock.patch.object(shells, "_powershell_profile_paths", return_value=[first, second]):
+            res = shells.install_shell("powershell")
+            self.assertTrue(res.ok)
+            self.assertEqual(res.action, "installed")
+            self.assertTrue(common.has_marked_block(first))
+            self.assertTrue(common.has_marked_block(second))
+            un = shells.uninstall_shell("powershell")
+            self.assertEqual(un.action, "uninstalled")
+        self.assertFalse(common.has_marked_block(first))
+        self.assertFalse(common.has_marked_block(second))
+
     def test_windows_command_omits_unnecessary_quotes(self) -> None:
         self.assertEqual(common._quote_posix_if_needed("/usr/bin/python3"), "/usr/bin/python3")
         self.assertEqual(common._quote_posix_if_needed("/path with spaces/py"), '"/path with spaces/py"')

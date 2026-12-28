@@ -134,6 +134,25 @@ class TestCLI(unittest.TestCase):
         self.assertEqual(spawn.call_args.kwargs["delay_seconds"], 10.0)
         self.assertTrue(spawn.call_args.kwargs["check_presence"])
 
+    def test_setup_choice_defaults_to_detected_targets(self) -> None:
+        cursor = mock.Mock(name="cursor-status")
+        cursor.name = "cursor"
+        cursor.detected = True
+        bash = mock.Mock(name="bash-status")
+        bash.name = "bash"
+        bash.detected = True
+        zsh = mock.Mock(name="zsh-status")
+        zsh.name = "zsh"
+        zsh.detected = False
+        rows = [("agent", cursor), ("shell", bash), ("shell", zsh)]
+
+        self.assertEqual(cli._parse_setup_choice("", rows), (["cursor"], ["bash"]))
+        self.assertEqual(cli._parse_setup_choice("3", rows), ([], ["zsh"]))
+        self.assertEqual(cli._parse_setup_choice("all", rows), (["cursor"], ["bash", "zsh"]))
+        self.assertIsNone(cli._parse_setup_choice("q", rows))
+        with self.assertRaises(ValueError):
+            cli._parse_setup_choice("9", rows)
+
     def test_manual_test_plays_immediately(self) -> None:
         with mock.patch.object(cli, "play_sync", return_value=audio.PlayResult("played", "test", "")) as play:
             rc = cli.main(["test", "agent_done", "--ignore-presence"])

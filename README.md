@@ -10,18 +10,19 @@ Zero third-party runtime dependencies — uses only the Python standard library 
 
 ## Quickstart
 
+From a fresh clone, one command installs wmu and detects this machine:
+
 ```bash
-# Editable install (from repo root)
-python3 -m pip install -e .
+python3 scripts/setup.py
+```
 
-# Generate bundled chimes (already included in src/wmu/sounds/)
-python3 scripts/generate_sounds.py
+It creates a private environment in `~/.local/share/wmu/venv` and links `wmu` into `~/.local/bin`. On a terminal it lists what it found (Cursor, WSL bash, Windows Terminal PowerShell, and any other supported agent or shell) and lets you pick. Press Enter to install the detected ones. `python3 scripts/setup.py --yes` skips the menu and installs everything detected. `python3 scripts/setup.py --list` only prints the detection result.
 
-# Check status & test a chime
+Restart Cursor and open a new terminal tab after setup. WSL is hooked through `~/.bashrc`. Windows Terminal's PowerShell and Windows PowerShell tabs are hooked through their profiles.
+
+```bash
 wmu status
 wmu test agent_done
-
-# Wrap any command (works in PowerShell, Bash, Zsh, and Windows CMD)
 wmu run npm install
 ```
 
@@ -37,7 +38,7 @@ wmu run npm install
 | `wmu status` | Show runtime environment, settings, sound files, and recent history |
 | `wmu mute` / `wmu unmute` | Pause or resume notifications |
 | `wmu stop` | Stop an active repeating alarm loop |
-| `wmu setup [--list \| --agent X \| --shell X]` | Detect and install IDE agent & shell hooks safely (creates `.wmu.bak` backups) |
+| `wmu setup` | Detect this machine and install hooks. In a terminal, pick targets or press Enter for everything detected (`--yes`, `--choose`, `--list`, `--agent`, `--shell`) |
 | `wmu uninstall` | Remove `wmu` hooks while preserving unrelated settings |
 | `wmu config` | View config path and JSON |
 

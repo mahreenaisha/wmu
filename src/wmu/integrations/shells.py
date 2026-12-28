@@ -146,18 +146,39 @@ def _home_for_shell() -> Path:
     return Path(override) if override else Path.home()
 
 
-def _powershell_profile_path() -> Path | None:
+def _windows_home() -> Path | None:
     override = os.environ.get("WMU_TEST_HOME")
     if override:
-        return Path(override) / "Documents" / "WindowsPowerShell" / "Microsoft.PowerShell_profile.ps1"
-    win_home = get_windows_user_home_from_wsl()
-    if not win_home:
-        return None
-    ps7 = win_home / "Documents" / "PowerShell" / "Microsoft.PowerShell_profile.ps1"
-    ps5 = win_home / "Documents" / "WindowsPowerShell" / "Microsoft.PowerShell_profile.ps1"
-    if ps7.is_file() or ps7.parent.is_dir():
-        return ps7
-    return ps5
+        return Path(override)
+    if is_windows():
+        return Path.home()
+    return get_windows_user_home_from_wsl()
+
+
+def _powershell_profile_paths() -> list[Path]:
+    """PowerShell 7 and Windows PowerShell 5 profiles.
+
+    Windows Terminal exposes both as separate tabs, so both profiles get the hook.
+    """
+    win_home = _windows_home()
+    if win_home is None:
+        return []
+    if os.environ.get("WMU_TEST_HOME"):
+        return [win_home / "Documents" / "WindowsPowerShell" / "Microsoft.PowerShell_profile.ps1"]
+    return [
+        win_home / "Documents" / "PowerShell" / "Microsoft.PowerShell_profile.ps1",
+        win_home / "Documents" / "WindowsPowerShell" / "Microsoft.PowerShell_profile.ps1",
+    ]
+
+
+def _windows_terminal_installed(win_home: Path | None) -> bool:
+    if win_home is None:
+        return False
+    candidates = [
+        win_home / "AppData" / "Local" / "Packages" / "Microsoft.WindowsTerminal_8wekyb3d8bbwe" / "LocalState" / "settings.json",
+        win_home / "AppData" / "Local" / "Microsoft" / "Windows Terminal" / "settings.json",
+    ]
+    return any(path.is_file() for path in candidates)
 
 
 def _clink_script_path() -> Path | None:
@@ -175,11 +196,12 @@ def get_shell_statuses() -> list[IntegrationStatus]:
     statuses: list[IntegrationStatus] = []
 
     bashrc = home / ".bashrc"
+    bash_label = "WSL terminal (bash)" if not is_windows() else "Bash"
     statuses.append(
         IntegrationStatus(
             "shell",
             "bash",
-            "Bash",
+            bash_label,
             bashrc,
             detected=(not is_windows() and shutil.which("bash") is not None) or bashrc.is_file(),
             installed=has_marked_block(bashrc),
@@ -198,16 +220,28 @@ def get_shell_statuses() -> list[IntegrationStatus]:
         )
     )
 
-    ps_path = _powershell_profile_path()
-    if ps_path is not None:
+    ps_paths = _powershell_profile_paths()
+    if ps_paths:
+        win_home = _windows_home()
+        terminal_installed = _windows_terminal_installed(win_home)
+        installed = all(has_marked_block(path) for path in ps_paths)
+        detected = (
+            terminal_installed
+            or shutil.which("powershell.exe") is not None
+            or any(path.is_file() or path.parent.is_dir() for path in ps_paths)
+        )
+        note = f"{len(ps_paths)} profiles"
+        if terminal_installed:
+            note = "Windows Terminal PowerShell tabs; " + note
         statuses.append(
             IntegrationStatus(
                 "shell",
                 "powershell",
-                "PowerShell",
-                ps_path,
-                detected=ps_path.is_file() or ps_path.parent.is_dir() or shutil.which("powershell.exe") is not None,
-                installed=has_marked_block(ps_path),
+                "Windows Terminal (PowerShell)",
+                ps_paths[0],
+                detected,
+                installed,
+                note,
             )
         )
 
@@ -241,11 +275,24 @@ def install_shell(name: str) -> IntegrationResult:
         return IntegrationResult("zsh", True, "installed", path, backup, "restart zsh or run: source ~/.zshrc")
 
     if name == "powershell":
-        path = _powershell_profile_path()
-        if path is None:
+        paths = _powershell_profile_paths()
+        if not paths:
             return IntegrationResult("powershell", False, "skipped", None, None, "Windows user profile not found")
-        backup = upsert_marked_block(path, _powershell_block(get_wmu_windows_command()))
-        return IntegrationResult("powershell", True, "installed", path, backup, "restart PowerShell to activate")
+        block = _powershell_block(get_wmu_windows_command())
+        backup = None
+        for path in paths:
+            saved = upsert_marked_block(path, block)
+            if backup is None and saved is not None:
+                backup = saved
+        listed = ", ".join(str(path) for path in paths)
+        return IntegrationResult(
+            "powershell",
+            True,
+            "installed",
+            paths[0],
+            backup,
+            f"restart Windows Terminal; profiles: {listed}",
+        )
 
     if name == "clink":
         path = _clink_script_path()
@@ -272,11 +319,13 @@ def uninstall_shell(name: str) -> IntegrationResult:
         return IntegrationResult("zsh", True, "uninstalled" if changed else "skipped", path)
 
     if name == "powershell":
-        path = _powershell_profile_path()
-        if path is None:
+        paths = _powershell_profile_paths()
+        if not paths:
             return IntegrationResult("powershell", True, "skipped", None)
-        changed = remove_marked_block(path)
-        return IntegrationResult("powershell", True, "uninstalled" if changed else "skipped", path)
+        changed = False
+        for path in paths:
+            changed = remove_marked_block(path) or changed
+        return IntegrationResult("powershell", True, "uninstalled" if changed else "skipped", paths[0])
 
     if name == "clink":
         path = _clink_script_path()
