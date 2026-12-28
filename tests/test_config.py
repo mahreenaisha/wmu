@@ -24,7 +24,7 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(cfg["agent_trigger_mode"], "delay_after_reply")
         self.assertEqual(cfg["agent_after_reply_delay"], 10.0)
         self.assertEqual(cfg["agent_wait_threshold"], 10.0)
-        self.assertEqual(cfg["cmd_threshold"], 10.0)
+        self.assertEqual(cfg["cmd_threshold"], 0.0)
         self.assertEqual(cfg["presence"]["mode"], "cursor")
         self.assertEqual(cfg["presence"]["jitter_px"], 3)
 
@@ -46,7 +46,7 @@ class TestConfig(unittest.TestCase):
         path.write_text("{not valid json", encoding="utf-8")
         loaded = config.load_config()
         self.assertTrue(loaded["enabled"])
-        self.assertEqual(loaded["cmd_threshold"], 10.0)
+        self.assertEqual(loaded["cmd_threshold"], 0.0)
 
     def test_resolve_builtin_sounds_exist(self) -> None:
         cfg = config.load_config()

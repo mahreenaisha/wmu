@@ -60,7 +60,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "agent_trigger_mode": "delay_after_reply",
     "agent_after_reply_delay": 10.0,
     "agent_wait_threshold": 10.0,
-    "cmd_threshold": 10.0,
+    "cmd_threshold": 0.0,
     "cmd_filter_mode": "all",
     "install_patterns": DEFAULT_INSTALL_PATTERNS,
     "ignored_commands": DEFAULT_IGNORED_COMMANDS,

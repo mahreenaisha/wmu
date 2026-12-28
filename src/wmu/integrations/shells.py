@@ -95,11 +95,9 @@ _wmu_precmd() {{
     local _wmu_dur=$(( SECONDS - _wmu_start ))
     local _wmu_last="$_wmu_cmd"
     _wmu_cmd=""
-    if (( _wmu_dur >= 2 )); then
-      local _wmu_ev="cmd_done"
-      if (( _wmu_rc != 0 )); then _wmu_ev="cmd_failed"; fi
-      {cmd} notify --event "$_wmu_ev" --duration "$_wmu_dur" --exit-code "$_wmu_rc" --command "$_wmu_last" --from-shell-hook --source bash >/dev/null 2>&1
-    fi
+    local _wmu_ev="cmd_done"
+    if (( _wmu_rc != 0 )); then _wmu_ev="cmd_failed"; fi
+    {cmd} notify --event "$_wmu_ev" --duration "$_wmu_dur" --exit-code "$_wmu_rc" --command "$_wmu_last" --from-shell-hook --source bash >/dev/null 2>&1
   fi
   _wmu_in_prompt=0
 }}
@@ -179,11 +177,9 @@ _wmu_precmd() {{
     local _wmu_dur=$(( SECONDS - _wmu_start ))
     local _wmu_last="$_wmu_cmd"
     _wmu_cmd=""
-    if (( _wmu_dur >= 2 )); then
-      local _wmu_ev="cmd_done"
-      if (( _wmu_rc != 0 )); then _wmu_ev="cmd_failed"; fi
-      {cmd} notify --event "$_wmu_ev" --duration "$_wmu_dur" --exit-code "$_wmu_rc" --command "$_wmu_last" --from-shell-hook --source zsh >/dev/null 2>&1
-    fi
+    local _wmu_ev="cmd_done"
+    if (( _wmu_rc != 0 )); then _wmu_ev="cmd_failed"; fi
+    {cmd} notify --event "$_wmu_ev" --duration "$_wmu_dur" --exit-code "$_wmu_rc" --command "$_wmu_last" --from-shell-hook --source zsh >/dev/null 2>&1
   fi
 }}
 
@@ -204,10 +200,8 @@ function global:prompt {{
     if ($last -and $last.Id -ne $global:_wmuLastId) {{
       $global:_wmuLastId = $last.Id
       $dur = [math]::Round(($last.EndExecutionTime - $last.StartExecutionTime).TotalSeconds, 2)
-      if ($dur -ge 2) {{
-        $ev = if ($wmuRc -eq 0) {{ 'cmd_done' }} else {{ 'cmd_failed' }}
-        {cmd} notify --event $ev --duration $dur --exit-code $wmuRc --command $last.CommandLine --from-shell-hook --source powershell | Out-Null
-      }}
+      $ev = if ($wmuRc -eq 0) {{ 'cmd_done' }} else {{ 'cmd_failed' }}
+      {cmd} notify --event $ev --duration $dur --exit-code $wmuRc --command $last.CommandLine --from-shell-hook --source powershell | Out-Null
     }}
   }} catch {{}}
   if ($global:_wmuOrigPrompt) {{
@@ -227,11 +221,9 @@ local wmu_cmd = nil
 clink.onbeginedit(function()
   if wmu_start and wmu_cmd then
     local dur = os.time() - wmu_start
-    if dur >= 2 then
-      local safe_cmd = wmu_cmd:gsub('"', "'")
-      local run = '{escaped} notify --event cmd_done --duration ' .. tostring(dur) .. ' --command "' .. safe_cmd .. '" --from-shell-hook --source cmd_clink'
-      os.execute(run)
-    end
+    local safe_cmd = wmu_cmd:gsub('"', "'")
+    local run = '{escaped} notify --event cmd_done --duration ' .. tostring(dur) .. ' --command "' .. safe_cmd .. '" --from-shell-hook --source cmd_clink'
+    os.execute(run)
   end
   wmu_start = nil
   wmu_cmd = nil

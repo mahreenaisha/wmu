@@ -175,7 +175,9 @@ class TestCLI(unittest.TestCase):
         with mock.patch.object(cli, "spawn_detached") as spawn:
             rc = cli.main(["run", "--", "python3", "-c", "import os, sys; assert os.environ.get('WMU_ACTIVE') == '1'; sys.exit(0)"])
         self.assertEqual(rc, 0)
-        spawn.assert_not_called()  # < 10s
+        spawn.assert_called_once()
+        self.assertEqual(spawn.call_args.args[0], "cmd_done")
+        self.assertEqual(spawn.call_args.kwargs["delay_seconds"], 10.0)
 
 
 if __name__ == "__main__":

@@ -569,8 +569,8 @@ def _cmd_status(args: argparse.Namespace) -> int:
     else:
         print(f"Agent trigger:    {agent_mode} (min {config.get('agent_wait_threshold', 10.0)}s)")
     print(
-        f"Command min:      {config.get('cmd_threshold', 10.0)}s ({config.get('cmd_filter_mode', 'all')}); "
-        f"then wait {config.get('agent_after_reply_delay', 10.0)}s and chime if the mouse is idle"
+        f"Command trigger:  wait {config.get('agent_after_reply_delay', 10.0)}s after it finishes, "
+        f"then chime if idle ({config.get('cmd_filter_mode', 'all')})"
     )
     print(
         f"Presence mode:    {presence.get('mode', 'cursor')} "

@@ -47,6 +47,8 @@ class TestEvents(unittest.TestCase):
         self.assertFalse(events.is_ignored_command("python3 scripts/setup.py", cfg))
         script = events.evaluate_event("cmd_done", cfg, duration=15.0, command="python3 scripts/setup.py")
         self.assertTrue(script.should_notify)
+        short = events.evaluate_event("cmd_done", cfg, duration=1.0, command="python3 scripts/setup.py")
+        self.assertTrue(short.should_notify)
         repl = events.evaluate_event("agent_attention", cfg, duration=12.0, command="vim notes.txt")
         self.assertFalse(repl.should_notify)
         self.assertEqual(repl.reason, "ignored_command")

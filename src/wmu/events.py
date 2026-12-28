@@ -300,7 +300,7 @@ def evaluate_event(
             if command and config.get("cmd_filter_mode") == "install_only":
                 if not matches_install_pattern(command, config):
                     return EventDecision(False, event, "not_install_command", duration, exit_code, source, display_label)
-            threshold = float(config.get("cmd_threshold", 10.0) or 0.0)
+            threshold = float(config.get("cmd_threshold", 0.0) or 0.0)
             if duration is not None and duration < threshold:
                 return EventDecision(False, event, "below_threshold", duration, exit_code, source, display_label)
 
