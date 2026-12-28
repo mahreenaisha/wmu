@@ -22,10 +22,12 @@ class TestPresence(unittest.TestCase):
         self.assertEqual(presence.build_ps_presence_snippet({"mode": "always"}), "")
 
     def test_build_ps_presence_snippet_modes(self) -> None:
-        cursor_ps = presence.build_ps_presence_snippet({"mode": "cursor", "sample_ms": 300, "jitter_px": 4})
+        cursor_ps = presence.build_ps_presence_snippet({"mode": "cursor", "sample_ms": 300, "jitter_px": 4, "idle_seconds": 10})
         self.assertIn("System.Windows.Forms.Cursor", cursor_ps)
         self.assertIn("Start-Sleep -Milliseconds 300", cursor_ps)
         self.assertIn("WMU_STATUS:suppressed:cursor_moving:", cursor_ps)
+        self.assertIn("GetLastInputInfo", cursor_ps)
+        self.assertLess(cursor_ps.index("GetLastInputInfo"), cursor_ps.index("System.Windows.Forms.Cursor"))
 
         input_ps = presence.build_ps_presence_snippet({"mode": "input", "idle_seconds": 12})
         self.assertIn("GetLastInputInfo", input_ps)

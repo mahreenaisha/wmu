@@ -55,6 +55,38 @@ def _win_get_idle_seconds() -> float:
     return elapsed_ms / 1000.0
 
 
+def _ps_recent_input_check(idle_seconds: float) -> str:
+    """PowerShell that suppresses playback when any input happened recently.
+
+    GetLastInputInfo covers the pointer, wheel and trackpad scrolling, clicks,
+    and the keyboard. Cursor coordinates alone miss scrolling in place.
+    """
+    return (
+        "try {\n"
+        "  if (-not ([System.Management.Automation.PSTypeName]'WmuIdle').Type) {\n"
+        "    Add-Type -TypeDefinition @'\n"
+        "using System;\n"
+        "using System.Runtime.InteropServices;\n"
+        "public static class WmuIdle {\n"
+        "  [StructLayout(LayoutKind.Sequential)]\n"
+        "  struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }\n"
+        "  [DllImport(\"user32.dll\")] static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);\n"
+        "  public static double IdleSeconds() {\n"
+        "    var lii = new LASTINPUTINFO(); lii.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));\n"
+        "    if (!GetLastInputInfo(ref lii)) return 999999.0;\n"
+        "    return unchecked((uint)Environment.TickCount - lii.dwTime) / 1000.0;\n"
+        "  }\n"
+        "}\n"
+        "'@ -ErrorAction Stop\n"
+        "  }\n"
+        f"  if ([WmuIdle]::IdleSeconds() -lt {idle_seconds:.2f}) {{\n"
+        "    Write-Output 'WMU_STATUS:suppressed:input_active'\n"
+        "    exit 0\n"
+        "  }\n"
+        "} catch {}\n"
+    )
+
+
 def build_ps_presence_snippet(presence_cfg: dict[str, Any]) -> str:
     """Build a PowerShell snippet that exits early if the user appears awake.
 
@@ -70,31 +102,10 @@ def build_ps_presence_snippet(presence_cfg: dict[str, Any]) -> str:
     idle_seconds = max(0.5, float(presence_cfg.get("idle_seconds", 10.0)))
 
     if mode == "input":
-        return (
-            "try {\n"
-            "  Add-Type -TypeDefinition @'\n"
-            "using System;\n"
-            "using System.Runtime.InteropServices;\n"
-            "public static class WmuIdle {\n"
-            "  [StructLayout(LayoutKind.Sequential)]\n"
-            "  struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }\n"
-            "  [DllImport(\"user32.dll\")] static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);\n"
-            "  public static double IdleSeconds() {\n"
-            "    var lii = new LASTINPUTINFO(); lii.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));\n"
-            "    if (!GetLastInputInfo(ref lii)) return 999999.0;\n"
-            "    return unchecked((uint)Environment.TickCount - lii.dwTime) / 1000.0;\n"
-            "  }\n"
-            "}\n"
-            "'@ -ErrorAction Stop\n"
-            f"  if ([WmuIdle]::IdleSeconds() -lt {idle_seconds:.2f}) {{\n"
-            "    Write-Output 'WMU_STATUS:suppressed:input_active'\n"
-            "    exit 0\n"
-            "  }\n"
-            "} catch {}\n"
-        )
+        return _ps_recent_input_check(idle_seconds)
 
-    # Default: "cursor" — sample cursor coordinates twice over sample_ms
-    return (
+    # Default: recent input (scroll, keys, clicks) and then a short cursor sample.
+    cursor_sample = (
         "try {\n"
         "  Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop\n"
         "  $p1 = [System.Windows.Forms.Cursor]::Position\n"
@@ -109,6 +120,7 @@ def build_ps_presence_snippet(presence_cfg: dict[str, Any]) -> str:
         "  }\n"
         "} catch {}\n"
     )
+    return _ps_recent_input_check(idle_seconds) + cursor_sample
 
 
 def _check_presence_windows(presence_cfg: dict[str, Any]) -> AwakeCheckResult:
@@ -122,6 +134,13 @@ def _check_presence_windows(presence_cfg: dict[str, Any]) -> AwakeCheckResult:
 
     sample_ms = max(50, min(2000, int(presence_cfg.get("sample_ms", 400))))
     jitter_px = max(0, int(presence_cfg.get("jitter_px", 3)))
+    idle_threshold = max(0.5, float(presence_cfg.get("idle_seconds", 10.0)))
+    try:
+        idle_sec = _win_get_idle_seconds()
+    except Exception:
+        idle_sec = None
+    if idle_sec is not None and idle_sec < idle_threshold:
+        return AwakeCheckResult(True, "input_active", f"idle={idle_sec:.1f}s < {idle_threshold:.1f}s")
     p1 = _win_get_cursor_pos()
     time.sleep(sample_ms / 1000.0)
     p2 = _win_get_cursor_pos()
