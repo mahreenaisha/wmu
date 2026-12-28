@@ -25,12 +25,61 @@ def _bash_block(cmd: str) -> str:
     return f"""_wmu_cmd=""
 _wmu_start=0
 _wmu_in_prompt=0
+_wmu_watch_pid=""
+
+_wmu_reads_tty() {{
+  local pid="$1" fd sys wchan
+  fd=$(readlink "/proc/$pid/fd/0" 2>/dev/null || true)
+  case "$fd" in
+    /dev/pts/*|/dev/tty*) ;;
+    *) return 1 ;;
+  esac
+  wchan=$(cat "/proc/$pid/wchan" 2>/dev/null || true)
+  case "$wchan" in
+    *tty_read*) return 0 ;;
+  esac
+  sys=$(awk '{{print $1}}' "/proc/$pid/syscall" 2>/dev/null || true)
+  [[ "$sys" == 0 || "$sys" == 17 || "$sys" == 19 ]]
+}}
+
+_wmu_tree_reads_tty() {{
+  local pid="$1" child
+  if _wmu_reads_tty "$pid"; then
+    return 0
+  fi
+  if [[ -r "/proc/$pid/task/$pid/children" ]]; then
+    for child in $(cat "/proc/$pid/task/$pid/children" 2>/dev/null); do
+      _wmu_tree_reads_tty "$child" && return 0
+    done
+  fi
+  return 1
+}}
+
+_wmu_watch() {{
+  local shellpid="$1" waited=0
+  trap - DEBUG
+  while kill -0 "$shellpid" 2>/dev/null; do
+    if _wmu_tree_reads_tty "$shellpid"; then
+      waited=$((waited + 1))
+      if (( waited >= 10 )); then
+        {cmd} notify --event agent_attention --duration "$waited" --command "$_wmu_cmd" --from-shell-hook --source bash >/dev/null 2>&1 || true
+        return 0
+      fi
+    else
+      waited=0
+    fi
+    sleep 1
+  done
+}}
 
 _wmu_preexec() {{
-  if [[ -n "$BASH_COMMAND" && "$_wmu_in_prompt" -eq 0 && "$BASH_COMMAND" != "$PROMPT_COMMAND" && "$BASH_COMMAND" != _wmu_precmd* ]]; then
+  if [[ -n "$BASH_COMMAND" && "$_wmu_in_prompt" -eq 0 && "$BASH_COMMAND" != "$PROMPT_COMMAND" && "$BASH_COMMAND" != _wmu_precmd* && "$BASH_COMMAND" != _wmu_watch* ]]; then
     if [[ -z "$_wmu_cmd" ]]; then
       _wmu_cmd="$BASH_COMMAND"
       _wmu_start=$SECONDS
+      _wmu_watch "$$" >/dev/null 2>&1 &
+      _wmu_watch_pid=$!
+      disown "$_wmu_watch_pid" 2>/dev/null || true
     fi
   fi
 }}
@@ -38,6 +87,10 @@ _wmu_preexec() {{
 _wmu_precmd() {{
   local _wmu_rc=$?
   _wmu_in_prompt=1
+  if [[ -n "$_wmu_watch_pid" ]]; then
+    kill "$_wmu_watch_pid" 2>/dev/null || true
+    _wmu_watch_pid=""
+  fi
   if [[ -n "$_wmu_cmd" ]]; then
     local _wmu_dur=$(( SECONDS - _wmu_start ))
     local _wmu_last="$_wmu_cmd"
@@ -62,14 +115,66 @@ def _zsh_block(cmd: str) -> str:
     return f"""autoload -Uz add-zsh-hook
 _wmu_cmd=""
 _wmu_start=0
+_wmu_watch_pid=""
+
+_wmu_reads_tty() {{
+  local pid="$1" fd sys wchan
+  fd=$(readlink "/proc/$pid/fd/0" 2>/dev/null || true)
+  case "$fd" in
+    /dev/pts/*|/dev/tty*) ;;
+    *) return 1 ;;
+  esac
+  wchan=$(cat "/proc/$pid/wchan" 2>/dev/null || true)
+  case "$wchan" in
+    *tty_read*) return 0 ;;
+  esac
+  sys=$(awk '{{print $1}}' "/proc/$pid/syscall" 2>/dev/null || true)
+  [[ "$sys" == 0 || "$sys" == 17 || "$sys" == 19 ]]
+}}
+
+_wmu_tree_reads_tty() {{
+  local pid="$1" child
+  if _wmu_reads_tty "$pid"; then
+    return 0
+  fi
+  if [[ -r "/proc/$pid/task/$pid/children" ]]; then
+    for child in $(cat "/proc/$pid/task/$pid/children" 2>/dev/null); do
+      _wmu_tree_reads_tty "$child" && return 0
+    done
+  fi
+  return 1
+}}
+
+_wmu_watch() {{
+  local shellpid="$1" waited=0
+  while kill -0 "$shellpid" 2>/dev/null; do
+    if _wmu_tree_reads_tty "$shellpid"; then
+      waited=$((waited + 1))
+      if (( waited >= 10 )); then
+        {cmd} notify --event agent_attention --duration "$waited" --command "$_wmu_cmd" --from-shell-hook --source zsh >/dev/null 2>&1 || true
+        return 0
+      fi
+    else
+      waited=0
+    fi
+    sleep 1
+  done
+}}
 
 _wmu_preexec() {{
   _wmu_cmd="$1"
   _wmu_start=$SECONDS
+  _wmu_watch "$$" >/dev/null 2>&1 &
+  _wmu_watch_pid=$!
+  disown "$_wmu_watch_pid" 2>/dev/null || true
 }}
 
 _wmu_precmd() {{
   local _wmu_rc=$?
+  if [[ -n "$_wmu_watch_pid" ]]; then
+    kill "$_wmu_watch_pid" 2>/dev/null || true
+    _wmu_watch_pid=""
+  fi
   if [[ -n "$_wmu_cmd" ]]; then
     local _wmu_dur=$(( SECONDS - _wmu_start ))
     local _wmu_last="$_wmu_cmd"

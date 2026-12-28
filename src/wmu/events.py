@@ -198,12 +198,45 @@ def matches_install_pattern(command: str, config: dict[str, Any]) -> bool:
     return False
 
 
+_REPL_COMMANDS = {"python", "python3", "node", "irb"}
+_REPL_FLAGS_WITH_VALUES = {"-c", "-m", "-W", "-X"}
+
+
+def _command_tokens(command: str) -> list[str]:
+    tokens = command.strip().split()
+    while tokens and (_ENV_ASSIGN_RE.match(tokens[0]) or tokens[0] in ("sudo", "env", "command", "time", "nohup")):
+        tokens.pop(0)
+    return tokens
+
+
+def _is_bare_interpreter(command: str) -> bool:
+    """True when the command is an interactive REPL, not a script or -c/-m run."""
+    tokens = _command_tokens(command)
+    if len(tokens) < 1:
+        return False
+    tokens = tokens[1:]
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token in _REPL_FLAGS_WITH_VALUES:
+            return False
+        if token.startswith("-"):
+            index += 1
+            continue
+        return False
+    return True
+
+
 def is_ignored_command(command: str, config: dict[str, Any]) -> bool:
     base = extract_base_command(command)
     if not base:
         return False
     ignored = {str(item).strip().lower() for item in config.get("ignored_commands", [])}
-    return base in ignored
+    if base not in ignored:
+        return False
+    if base in _REPL_COMMANDS:
+        return _is_bare_interpreter(command)
+    return True
 
 
 def is_on_cooldown(event: str, config: dict[str, Any], now: float | None = None) -> bool:
@@ -260,9 +293,10 @@ def evaluate_event(
         if is_quiet_hours(config, now=now_dt):
             return EventDecision(False, event, "quiet_hours", duration, exit_code, source, display_label)
 
+        if command and is_ignored_command(command, config) and event in ("cmd_done", "cmd_failed", "agent_attention"):
+            return EventDecision(False, event, "ignored_command", duration, exit_code, source, display_label)
+
         if event in ("cmd_done", "cmd_failed"):
-            if command and is_ignored_command(command, config):
-                return EventDecision(False, event, "ignored_command", duration, exit_code, source, display_label)
             if command and config.get("cmd_filter_mode") == "install_only":
                 if not matches_install_pattern(command, config):
                     return EventDecision(False, event, "not_install_command", duration, exit_code, source, display_label)

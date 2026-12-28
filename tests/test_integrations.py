@@ -132,6 +132,12 @@ class TestIntegrations(unittest.TestCase):
         self.assertEqual(skip.action, "skipped")
         self.assertIn('notify = ["echo", "mine"]', codex_cfg.read_text(encoding="utf-8"))
 
+    def test_bash_hook_chimes_when_a_command_waits_for_input(self) -> None:
+        block = shells._bash_block("wmu")
+        self.assertIn("agent_attention", block)
+        self.assertIn("/proc/$pid/syscall", block)
+        self.assertIn("cmd_done", block)
+
     def test_shell_install_and_uninstall(self) -> None:
         for name in ("bash", "zsh", "powershell", "clink"):
             res = shells.install_shell(name)

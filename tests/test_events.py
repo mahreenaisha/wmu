@@ -43,6 +43,13 @@ class TestEvents(unittest.TestCase):
         self.assertEqual(events.extract_base_command("C:\\tools\\python.exe script.py"), "python")
         self.assertTrue(events.is_ignored_command("sudo nvim main.py", cfg))
         self.assertFalse(events.is_ignored_command("npm install", cfg))
+        self.assertTrue(events.is_ignored_command("python3", cfg))
+        self.assertFalse(events.is_ignored_command("python3 scripts/setup.py", cfg))
+        script = events.evaluate_event("cmd_done", cfg, duration=15.0, command="python3 scripts/setup.py")
+        self.assertTrue(script.should_notify)
+        repl = events.evaluate_event("agent_attention", cfg, duration=12.0, command="vim notes.txt")
+        self.assertFalse(repl.should_notify)
+        self.assertEqual(repl.reason, "ignored_command")
 
     def test_install_only_filter_mode(self) -> None:
         cfg = config.load_config()
