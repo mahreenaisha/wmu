@@ -377,7 +377,7 @@ def _parse_setup_choice(
         return None
 
     if text in {"", "y", "yes", "detected"}:
-        chosen = [item for item in rows if item[1].detected]
+        chosen = [item for item in rows if item[1].detected and not item[1].installed]
     elif text == "all":
         chosen = list(rows)
     else:
@@ -397,32 +397,48 @@ def _parse_setup_choice(
     return agents, shells
 
 
+_SETUP_TITLES = {
+    "cursor": "Cursor",
+    "bash": "WSL terminal",
+    "powershell": "Windows Terminal",
+    "zsh": "Zsh",
+    "clink": "Command Prompt",
+    "antigravity": "Antigravity",
+    "claude_code": "Claude Code",
+    "codex": "Codex",
+    "gemini_cli": "Gemini",
+}
+
+
+def _setup_title(name: str) -> str:
+    return _SETUP_TITLES.get(name, name)
+
+
 def _print_setup_menu(rows: list[tuple[str, Any]]) -> None:
-    env = detect_environment()
-    print(f"wmu setup — environment: {env}")
-    print("Detected targets are marked. Press Enter to install those.")
-    print("Type numbers to choose (for example: 1 3), 'all' for every target, or 'q' to cancel.")
+    print("wmu setup")
     print()
-    for index, (kind, item) in enumerate(rows, start=1):
-        if item.installed:
-            state = "installed"
-        elif item.detected:
-            state = "detected"
-        else:
-            state = "not found"
-        note = f" — {item.note}" if item.note else ""
-        print(f"  {index:>2}. [{kind:<5}] {item.label:<32} {state}{note}")
-        print(f"      {item.target_path}")
+    width = max(len(_setup_title(item.name)) for _, item in rows)
+    for index, (_, item) in enumerate(rows, start=1):
+        state = "already on" if item.installed else "not set up"
+        print(f"  {index}. {_setup_title(item.name):<{width}}  {state}")
+    print()
+    print("Press Enter to set up the ones that are off.")
+    print("Or type numbers to choose. q cancels.")
 
 
 def _choose_targets(
     agent_statuses: list[Any],
     shell_statuses: list[Any],
 ) -> tuple[list[str], list[str]] | None:
-    rows: list[tuple[str, Any]] = [("agent", item) for item in agent_statuses] + [
-        ("shell", item) for item in shell_statuses
+    rows: list[tuple[str, Any]] = [
+        (kind, item)
+        for kind, item in (
+            [("agent", item) for item in agent_statuses] + [("shell", item) for item in shell_statuses]
+        )
+        if item.detected
     ]
     if not rows:
+        print("Nothing to set up on this machine.")
         return [], []
     _print_setup_menu(rows)
     try:
@@ -467,6 +483,10 @@ def _cmd_setup(args: argparse.Namespace) -> int:
                 print("Cancelled.")
                 return 0
             selected_agents, selected_shells = chosen
+            if not selected_agents and not selected_shells:
+                print("Already set up.")
+                print("wmu is on. Turn it off with `wmu off`.")
+                return 0
         else:
             if not sys.stdin.isatty():
                 print("Installing detected targets. Run `wmu setup` in a terminal to choose, or pass --yes.")
@@ -486,24 +506,29 @@ def _cmd_setup(args: argparse.Namespace) -> int:
         return 0
 
     had_error = False
+    turned_on: list[str] = []
     for name in selected_agents:
         res = install_agent(name, workspace=workspace if name == "antigravity" else None)
         if not res.ok and res.action == "error":
             had_error = True
-        bak = f" (backup: {res.backup})" if res.backup else ""
-        msg = f" — {res.message}" if res.message else ""
-        print(f"[agent] {res.name:<12} {res.action:<11} {res.path or ''}{bak}{msg}")
+            print(f"  {_setup_title(res.name)}  failed. {res.message}".rstrip())
+        elif res.action == "installed":
+            turned_on.append(_setup_title(res.name))
 
     for name in selected_shells:
         res = install_shell(name)
         if not res.ok and res.action == "error":
             had_error = True
-        bak = f" (backup: {res.backup})" if res.backup else ""
-        msg = f" — {res.message}" if res.message else ""
-        print(f"[shell] {res.name:<12} {res.action:<11} {res.path or ''}{bak}{msg}")
+            print(f"  {_setup_title(res.name)}  failed. {res.message}".rstrip())
+        elif res.action == "installed":
+            turned_on.append(_setup_title(res.name))
 
+    if turned_on:
+        print("Turned on:")
+        for title in turned_on:
+            print(f"  {title}")
     if not args.dry_run:
-        print("wmu is on. Turn it off with `wmu off`, and back on with `wmu on`.")
+        print("wmu is on. Turn it off with `wmu off`.")
     return 1 if had_error else 0
 
 

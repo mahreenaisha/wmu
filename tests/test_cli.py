@@ -142,15 +142,23 @@ class TestCLI(unittest.TestCase):
         cursor = mock.Mock(name="cursor-status")
         cursor.name = "cursor"
         cursor.detected = True
+        cursor.installed = False
         bash = mock.Mock(name="bash-status")
         bash.name = "bash"
         bash.detected = True
+        bash.installed = False
         zsh = mock.Mock(name="zsh-status")
         zsh.name = "zsh"
         zsh.detected = False
+        zsh.installed = False
         rows = [("agent", cursor), ("shell", bash), ("shell", zsh)]
 
         self.assertEqual(cli._parse_setup_choice("", rows), (["cursor"], ["bash"]))
+        cursor.installed = True
+        bash.installed = True
+        self.assertEqual(cli._parse_setup_choice("", rows), ([], []))
+        cursor.installed = False
+        bash.installed = False
         self.assertEqual(cli._parse_setup_choice("3", rows), ([], ["zsh"]))
         self.assertEqual(cli._parse_setup_choice("all", rows), (["cursor"], ["bash", "zsh"]))
         self.assertIsNone(cli._parse_setup_choice("q", rows))

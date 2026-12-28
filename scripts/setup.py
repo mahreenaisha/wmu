@@ -38,10 +38,13 @@ def _install_editable(root: Path) -> Path:
                 "Install python3-venv, then run this script again."
             )
     installed = subprocess.run(
-        [str(python), "-m", "pip", "install", "-e", str(root)],
+        [str(python), "-m", "pip", "install", "-q", "-e", str(root)],
         check=False,
+        capture_output=True,
+        text=True,
     )
     if installed.returncode != 0:
+        sys.stderr.write(installed.stderr or installed.stdout or "")
         raise SystemExit(installed.returncode)
 
     link_dir = Path.home() / ".local" / "bin"
@@ -63,7 +66,6 @@ def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     root = Path(__file__).resolve().parent.parent
     python = _install_editable(root)
-    print(f"Using {python}")
     completed = subprocess.run([str(python), "-m", "wmu.cli", "setup", *args], check=False)
     return int(completed.returncode)
 
