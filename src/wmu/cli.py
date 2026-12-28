@@ -304,20 +304,23 @@ def _cmd_presence(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_mute(args: argparse.Namespace) -> int:
+def _set_enabled(enabled: bool) -> int:
     config = load_config()
-    config["enabled"] = False
+    config["enabled"] = enabled
     save_config(config)
-    print("wmu muted.")
+    if enabled:
+        print("wmu is on.")
+    else:
+        print("wmu is off. Turn it back on with: wmu on")
     return 0
+
+
+def _cmd_mute(args: argparse.Namespace) -> int:
+    return _set_enabled(False)
 
 
 def _cmd_unmute(args: argparse.Namespace) -> int:
-    config = load_config()
-    config["enabled"] = True
-    save_config(config)
-    print("wmu unmuted.")
-    return 0
+    return _set_enabled(True)
 
 
 def _cmd_stop(args: argparse.Namespace) -> int:
@@ -499,6 +502,8 @@ def _cmd_setup(args: argparse.Namespace) -> int:
         msg = f" — {res.message}" if res.message else ""
         print(f"[shell] {res.name:<12} {res.action:<11} {res.path or ''}{bak}{msg}")
 
+    if not args.dry_run:
+        print("wmu is on. Turn it off with `wmu off`, and back on with `wmu on`.")
     return 1 if had_error else 0
 
 
@@ -542,7 +547,10 @@ def _cmd_status(args: argparse.Namespace) -> int:
         f"Command min:      {config.get('cmd_threshold', 10.0)}s ({config.get('cmd_filter_mode', 'all')}); "
         f"then wait {config.get('agent_after_reply_delay', 10.0)}s and chime if the mouse is idle"
     )
-    print(f"Presence mode:    {presence.get('mode', 'cursor')} (jitter <= {presence.get('jitter_px', 3)}px)")
+    print(
+        f"Presence mode:    {presence.get('mode', 'cursor')} "
+        f"(pointer, scrolling, and keyboard; jitter <= {presence.get('jitter_px', 3)}px)"
+    )
     print("Sounds:")
     for ev in VALID_EVENTS:
         path, warning = resolve_sound_path(ev, config)
@@ -600,11 +608,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_status = sub.add_parser("status", help="Show environment, config, sounds, and history.")
     p_status.set_defaults(func=_cmd_status)
 
-    p_mute = sub.add_parser("mute", help="Mute all notifications.")
+    p_mute = sub.add_parser("mute", help="Turn wmu off.")
     p_mute.set_defaults(func=_cmd_mute)
 
-    p_unmute = sub.add_parser("unmute", help="Resume notifications.")
+    p_off = sub.add_parser("off", help="Turn wmu off.")
+    p_off.set_defaults(func=_cmd_mute)
+
+    p_unmute = sub.add_parser("unmute", help="Turn wmu on.")
     p_unmute.set_defaults(func=_cmd_unmute)
+
+    p_on = sub.add_parser("on", help="Turn wmu on.")
+    p_on.set_defaults(func=_cmd_unmute)
 
     p_stop = sub.add_parser("stop", help="Stop an active repeating alarm loop.")
     p_stop.set_defaults(func=_cmd_stop)

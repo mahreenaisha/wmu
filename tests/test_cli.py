@@ -111,6 +111,10 @@ class TestCLI(unittest.TestCase):
 
     def test_mute_unmute_and_config_set(self) -> None:
         self.assertEqual(cli.main(["mute"]), 0)
+        self.assertEqual(cli.main(["off"]), 0)
+        self.assertFalse(cli.load_config()["enabled"])
+        self.assertEqual(cli.main(["on"]), 0)
+        self.assertTrue(cli.load_config()["enabled"])
         self.assertEqual(cli.main(["unmute"]), 0)
         self.assertEqual(cli.main(["config", "--set", "agent_wait_threshold=12"]), 0)
 
