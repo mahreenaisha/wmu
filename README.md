@@ -5,12 +5,13 @@ wmu plays a chime when your AI agent needs your attention or is done replying, o
 ## Setup
 
 ```bash
-git clone https://github.com/mahreenaisha/wmu.git
-cd wmu
-python3 scripts/setup.py
+pipx install wmu
+wmu setup
 ```
 
 Press Enter to install what it finds on this machine (Cursor, WSL, and Windows Terminal). Restart Cursor and open a new terminal tab once. After that, new tabs pick the hook up on their own.
+
+From a checkout of this repo, `python3 scripts/setup.py` does the same thing.
 
 ## Commands
 
